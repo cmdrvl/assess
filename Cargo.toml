@@ -19,6 +19,7 @@ clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 serde_yaml = "0.9"
+yaml-rust2 = { version = "0.13", default-features = false }
 sha2 = "0.10"
 thiserror = "2"
 cmdrvl-core = { git = "https://github.com/cmdrvl/core", rev = "b586ad301501142a663c9905ea243ba268047125", default-features = false }

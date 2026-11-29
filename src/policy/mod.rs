@@ -2,6 +2,8 @@ pub mod loader;
 pub mod schema;
 pub mod validate;
 
+mod yaml_exact;
+
 use std::path::PathBuf;
 
 use thiserror::Error;

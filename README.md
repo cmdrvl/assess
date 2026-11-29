@@ -279,6 +279,15 @@ Numeric signal values are parsed from their original JSON or policy token with t
 bounded exact-decimal type: equal spellings have equal identity, distinct values never collapse,
 and JSON strings remain strings. This path does not convert values through `f64`; a token outside
 the core bounds is a typed `E_BAD_ARTIFACT` or `E_BAD_POLICY` refusal rather than a rounded value.
+For YAML policies, the original scalar token and its parser-reported style are used: plain
+JSON-compatible numeric scalars are recovered exactly, while quoted numeric text remains a
+string. YAML-only numeric spellings that the released tool treated as numbers (`+5`, `.5`,
+`0x1A`, and `0o10`) are converted with exact integer/decimal arithmetic; no f64 conversion is
+used. `1_000`, `.inf`, `.nan`, and leading-zero `012` retain the released behavior of not
+matching numeric artifact values. YAML merge keys (`<<:`) remain unsupported and are refused
+when they would be needed for exact numeric recovery. A plain number that `serde_yaml` cannot
+represent with the same numeric type (for example `1e400` or an out-of-bounds exponent) is a
+typed `E_BAD_POLICY` refusal, never a rounded or silently retyped match.
 
 Policy resolution:
 

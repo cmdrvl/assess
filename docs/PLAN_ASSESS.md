@@ -298,6 +298,8 @@ rules:
 
 To keep `assess` narrow without losing useful nuance, tools that currently expose only raw metrics add **discrete, tool-owned `policy_signals`**. `assess` matches these values by exact equality, without a numeric ordering or tolerance DSL. Numeric signal values are parsed from their original JSON or policy token with cmdrvl-core's bounded exact-decimal type: equal spellings are equal, distinct values never collapse, JSON strings remain strings, and no decision path converts a signal through `f64`. Out-of-bounds artifact or policy numbers become typed refusals (`E_BAD_ARTIFACT` or `E_BAD_POLICY`) rather than rounded values.
 
+Policy YAML recovery uses the maintained parser event stream's original scalar text and style. Plain JSON-compatible numeric scalars are recovered exactly; quoted numeric text remains a string. YAML-only numeric spellings that the released tool treated as numbers (`+5`, `.5`, `0x1A`, and `0o10`) are converted with exact integer/decimal arithmetic, without f64. `1_000`, `.inf`, `.nan`, and leading-zero `012` retain the released behavior of not matching numeric artifact values. YAML merge keys (`<<:`) remain unsupported and are refused when they would be needed for exact numeric recovery. A plain number that `serde_yaml` cannot represent with the same numeric type (for example `1e400` or an out-of-bounds exponent) is a typed `E_BAD_POLICY` refusal, never a rounded or silently retyped match.
+
 - `shape.policy_signals.compatibility_band`: `FULL | PARTIAL | BROKEN`
 - `rvl.policy_signals.missingness_band`: `TOLERABLE | SEVERE` (only when `refusal.code = E_MISSINGNESS`)
 - `verify.policy_signals.severity_band`: `CLEAN | WARN_ONLY | ERROR_PRESENT`
