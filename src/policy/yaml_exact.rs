@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use cmdrvl_core::exact_decimal::{DecimalError, MAX_TOKEN_BYTES};
 use serde_json::Value;
 use yaml_rust2::{
-    parser::{Event, EventReceiver, Parser},
+    parser::{Event, EventReceiver, Parser, Tag},
     scanner::TScalarStyle,
 };
 
@@ -18,11 +18,23 @@ use crate::signal::{SignalValue, SignalValueError};
 
 use super::{PolicyError, PolicyFile};
 
-#[derive(Debug)]
+const MAX_ALIAS_EXPANSIONS: usize = 1024;
+
+#[derive(Debug, Clone)]
 enum Node {
-    Scalar { text: String, style: TScalarStyle },
-    Sequence(Vec<Node>),
-    Mapping(Vec<(Node, Node)>),
+    Scalar {
+        text: String,
+        style: TScalarStyle,
+        tag: Option<String>,
+    },
+    Sequence {
+        values: Vec<Node>,
+        tag: Option<String>,
+    },
+    Mapping {
+        entries: Vec<(Node, Node)>,
+        tag: Option<String>,
+    },
     Alias(usize),
 }
 
@@ -36,10 +48,16 @@ impl Node {
 }
 
 enum Frame {
-    Sequence(Vec<Node>),
+    Sequence {
+        values: Vec<Node>,
+        anchor: usize,
+        tag: Option<String>,
+    },
     Mapping {
         entries: Vec<(Node, Node)>,
         pending_key: Option<Node>,
+        anchor: usize,
+        tag: Option<String>,
     },
 }
 
@@ -48,9 +66,19 @@ struct TreeBuilder {
     frames: Vec<Frame>,
     root: Option<Node>,
     error: Option<String>,
+    anchors: BTreeMap<usize, Node>,
 }
 
 impl TreeBuilder {
+    fn register_anchor(&mut self, anchor: usize, node: &Node) {
+        if anchor == 0 {
+            return;
+        }
+        if self.anchors.insert(anchor, node.clone()).is_some() {
+            self.error = Some(format!("YAML anchor {anchor} is defined more than once"));
+        }
+    }
+
     fn push(&mut self, node: Node) {
         let Some(frame) = self.frames.last_mut() else {
             if self.root.replace(node).is_some() {
@@ -60,10 +88,11 @@ impl TreeBuilder {
         };
 
         match frame {
-            Frame::Sequence(values) => values.push(node),
+            Frame::Sequence { values, .. } => values.push(node),
             Frame::Mapping {
                 entries,
                 pending_key,
+                ..
             } => {
                 if let Some(key) = pending_key.take() {
                     entries.push((key, node));
@@ -76,19 +105,54 @@ impl TreeBuilder {
 
     fn finish_frame(&mut self, frame: Frame) {
         match frame {
-            Frame::Sequence(values) => self.push(Node::Sequence(values)),
+            Frame::Sequence {
+                values,
+                anchor,
+                tag,
+            } => {
+                let node = Node::Sequence { values, tag };
+                self.register_anchor(anchor, &node);
+                self.push(node);
+            }
             Frame::Mapping {
                 entries,
                 pending_key,
+                anchor,
+                tag,
             } => {
                 if pending_key.is_some() {
                     self.error = Some("YAML mapping has a key without a value".to_owned());
                 } else {
-                    self.push(Node::Mapping(entries));
+                    let node = Node::Mapping { entries, tag };
+                    self.register_anchor(anchor, &node);
+                    self.push(node);
                 }
             }
         }
     }
+}
+
+fn tag_name(tag: &Tag) -> String {
+    if tag.handle == "!!" {
+        format!("tag:yaml.org,2002:{}", tag.suffix)
+    } else if tag.handle == "!" && tag.suffix.starts_with("tag:yaml.org,2002:") {
+        tag.suffix.clone()
+    } else {
+        format!("{}{}", tag.handle, tag.suffix)
+    }
+}
+
+fn is_core_tag(tag: Option<&str>, name: &str) -> bool {
+    tag == Some(name) || tag == Some(&format!("tag:yaml.org,2002:{name}"))
+}
+
+fn is_supported_tag(tag: &str) -> bool {
+    tag.strip_prefix("tag:yaml.org,2002:").is_some_and(|name| {
+        matches!(
+            name,
+            "null" | "bool" | "int" | "float" | "binary" | "timestamp" | "str" | "seq" | "map"
+        )
+    })
 }
 
 impl EventReceiver for TreeBuilder {
@@ -103,31 +167,27 @@ impl EventReceiver for TreeBuilder {
             | Event::StreamEnd
             | Event::DocumentStart
             | Event::DocumentEnd => {}
-            Event::Scalar(text, style, _anchor, tag) => {
-                if tag.is_some() {
-                    self.error = Some("explicit YAML tags are unsupported".to_owned());
-                } else {
-                    self.push(Node::Scalar { text, style });
-                }
+            Event::Scalar(text, style, anchor, tag) => {
+                let node = Node::Scalar {
+                    text,
+                    style,
+                    tag: tag.as_ref().map(tag_name),
+                };
+                self.register_anchor(anchor, &node);
+                self.push(node);
             }
             Event::Alias(anchor) => self.push(Node::Alias(anchor)),
-            Event::SequenceStart(_anchor, tag) => {
-                if tag.is_some() {
-                    self.error = Some("explicit YAML tags are unsupported".to_owned());
-                } else {
-                    self.frames.push(Frame::Sequence(Vec::new()));
-                }
-            }
-            Event::MappingStart(_anchor, tag) => {
-                if tag.is_some() {
-                    self.error = Some("explicit YAML tags are unsupported".to_owned());
-                } else {
-                    self.frames.push(Frame::Mapping {
-                        entries: Vec::new(),
-                        pending_key: None,
-                    });
-                }
-            }
+            Event::SequenceStart(anchor, tag) => self.frames.push(Frame::Sequence {
+                values: Vec::new(),
+                anchor,
+                tag: tag.as_ref().map(tag_name),
+            }),
+            Event::MappingStart(anchor, tag) => self.frames.push(Frame::Mapping {
+                entries: Vec::new(),
+                pending_key: None,
+                anchor,
+                tag: tag.as_ref().map(tag_name),
+            }),
             Event::SequenceEnd | Event::MappingEnd => {
                 let Some(frame) = self.frames.pop() else {
                     self.error = Some("YAML collection ended without a start".to_owned());
@@ -153,13 +213,66 @@ fn parse_tree(bytes: &[u8]) -> Result<Node, PolicyError> {
             "policy YAML event tree failed: {error}"
         )));
     }
-    builder
-        .root
-        .ok_or_else(|| PolicyError::SchemaViolation("policy YAML has no document root".to_owned()))
+    let root = builder.root.ok_or_else(|| {
+        PolicyError::SchemaViolation("policy YAML has no document root".to_owned())
+    })?;
+    let mut active = BTreeSet::new();
+    let mut expansions = 0;
+    resolve_aliases(&root, &builder.anchors, &mut active, &mut expansions)
+}
+
+fn resolve_aliases(
+    node: &Node,
+    anchors: &BTreeMap<usize, Node>,
+    active: &mut BTreeSet<usize>,
+    expansions: &mut usize,
+) -> Result<Node, PolicyError> {
+    match node {
+        Node::Scalar { .. } => Ok(node.clone()),
+        Node::Alias(anchor) => {
+            *expansions += 1;
+            if *expansions > MAX_ALIAS_EXPANSIONS {
+                return Err(PolicyError::SchemaViolation(
+                    "YAML alias expansion exceeds the safety bound".to_owned(),
+                ));
+            }
+            if !active.insert(*anchor) {
+                return Err(PolicyError::SchemaViolation(format!(
+                    "recursive YAML alias {anchor} is unsupported"
+                )));
+            }
+            let anchored = anchors.get(anchor).ok_or_else(|| {
+                PolicyError::SchemaViolation(format!("YAML alias {anchor} has no anchor"))
+            });
+            let resolved = anchored
+                .and_then(|anchored| resolve_aliases(anchored, anchors, active, expansions));
+            active.remove(anchor);
+            resolved
+        }
+        Node::Sequence { values, tag } => Ok(Node::Sequence {
+            values: values
+                .iter()
+                .map(|value| resolve_aliases(value, anchors, active, expansions))
+                .collect::<Result<_, _>>()?,
+            tag: tag.clone(),
+        }),
+        Node::Mapping { entries, tag } => Ok(Node::Mapping {
+            entries: entries
+                .iter()
+                .map(|(key, value)| {
+                    Ok((
+                        resolve_aliases(key, anchors, active, expansions)?,
+                        resolve_aliases(value, anchors, active, expansions)?,
+                    ))
+                })
+                .collect::<Result<_, PolicyError>>()?,
+            tag: tag.clone(),
+        }),
+    }
 }
 
 fn mapping_entry<'a>(node: &'a Node, key: &str) -> Option<&'a Node> {
-    let Node::Mapping(entries) = node else {
+    let Node::Mapping { entries, .. } = node else {
         return None;
     };
     entries
@@ -168,7 +281,7 @@ fn mapping_entry<'a>(node: &'a Node, key: &str) -> Option<&'a Node> {
 }
 
 fn mapping_keys(node: &Node, path: &str) -> Result<BTreeSet<String>, PolicyError> {
-    let Node::Mapping(entries) = node else {
+    let Node::Mapping { entries, .. } = node else {
         return Err(PolicyError::SchemaViolation(format!(
             "policy node `{path}` is not a mapping"
         )));
@@ -187,17 +300,40 @@ fn mapping_keys(node: &Node, path: &str) -> Result<BTreeSet<String>, PolicyError
 
 fn validate_tree(node: &Node) -> Result<(), PolicyError> {
     match node {
-        Node::Scalar { .. } => Ok(()),
+        Node::Scalar { tag, .. } => {
+            if let Some(tag) = tag
+                && !is_supported_tag(tag)
+            {
+                return Err(PolicyError::SchemaViolation(format!(
+                    "unsupported YAML tag `{tag}`"
+                )));
+            }
+            Ok(())
+        }
         Node::Alias(anchor) => Err(PolicyError::SchemaViolation(format!(
             "YAML alias {anchor} is unsupported in policies"
         ))),
-        Node::Sequence(values) => {
+        Node::Sequence { values, tag } => {
+            if let Some(tag) = tag
+                && !is_supported_tag(tag)
+            {
+                return Err(PolicyError::SchemaViolation(format!(
+                    "unsupported YAML tag `{tag}`"
+                )));
+            }
             for value in values {
                 validate_tree(value)?;
             }
             Ok(())
         }
-        Node::Mapping(entries) => {
+        Node::Mapping { entries, tag } => {
+            if let Some(tag) = tag
+                && !is_supported_tag(tag)
+            {
+                return Err(PolicyError::SchemaViolation(format!(
+                    "unsupported YAML tag `{tag}`"
+                )));
+            }
             let mut keys = BTreeSet::new();
             for (key, value) in entries {
                 let Some(key) = key.scalar_text() else {
@@ -227,10 +363,16 @@ fn has_number(value: &Value) -> bool {
 }
 
 fn source_is_json_number(source: &Node) -> bool {
-    let Node::Scalar { text, style } = source else {
+    let Node::Scalar { text, style, tag } = source else {
         return false;
     };
     if *style != TScalarStyle::Plain {
+        return false;
+    }
+    if let Some(tag) = tag
+        && !(is_core_tag(Some(tag), "tag:yaml.org,2002:int")
+            || is_core_tag(Some(tag), "tag:yaml.org,2002:float"))
+    {
         return false;
     }
     match SignalValue::from_number_token(text) {
@@ -349,29 +491,40 @@ fn exact_number(text: &str, path: &str) -> Result<SignalValue, PolicyError> {
 
 fn exact_value(expected: &Value, source: &Node, path: &str) -> Result<SignalValue, PolicyError> {
     match (expected, source) {
-        (Value::Null, Node::Scalar { .. }) => Ok(SignalValue::Null),
-        (Value::Bool(expected), Node::Scalar { .. }) => Ok(SignalValue::Bool(*expected)),
+        (Value::Null, Node::Scalar { tag, .. })
+            if tag.is_none() || is_core_tag(tag.as_deref(), "tag:yaml.org,2002:null") =>
+        {
+            Ok(SignalValue::Null)
+        }
+        (Value::Bool(expected), Node::Scalar { tag, .. })
+            if tag.is_none() || is_core_tag(tag.as_deref(), "tag:yaml.org,2002:bool") =>
+        {
+            Ok(SignalValue::Bool(*expected))
+        }
         (Value::String(_), source) if source_is_json_number(source) => {
-            if let Node::Scalar { text, .. } = source
-                && matches!(
-                    SignalValue::from_number_token(text),
-                    Err(SignalValueError::Decimal(_))
-                )
-            {
-                let _ = exact_number(text, path)?;
-            }
-            Err(PolicyError::SchemaViolation(format!(
-                "policy signal `{path}` source type differs"
-            )))
+            let Node::Scalar { text, .. } = source else {
+                return Err(PolicyError::SchemaViolation(format!(
+                    "policy signal `{path}` source type differs"
+                )));
+            };
+            exact_number(text, path)
         }
         (Value::String(expected), Node::Scalar { .. }) => Ok(SignalValue::String(expected.clone())),
         (Value::Null | Value::Bool(_) | Value::String(_), _) => Err(PolicyError::SchemaViolation(
             format!("policy signal `{path}` source shape differs"),
         )),
-        (Value::Number(_), Node::Scalar { text, style }) => {
+        (Value::Number(_), Node::Scalar { text, style, tag }) => {
             if *style != TScalarStyle::Plain {
                 return Err(PolicyError::SchemaViolation(format!(
                     "policy signal `{path}` has a numeric value without a plain scalar token"
+                )));
+            }
+            if let Some(tag) = tag
+                && !(is_core_tag(Some(tag), "tag:yaml.org,2002:int")
+                    || is_core_tag(Some(tag), "tag:yaml.org,2002:float"))
+            {
+                return Err(PolicyError::SchemaViolation(format!(
+                    "policy signal `{path}` source type differs"
                 )));
             }
             exact_number(text, path)
@@ -382,7 +535,7 @@ fn exact_value(expected: &Value, source: &Node, path: &str) -> Result<SignalValu
         (Value::Number(_), _) => Err(PolicyError::SchemaViolation(format!(
             "policy signal `{path}` has no scalar token"
         ))),
-        (Value::Array(expected), Node::Sequence(source)) => {
+        (Value::Array(expected), Node::Sequence { values: source, .. }) => {
             if expected.len() != source.len() {
                 return Err(PolicyError::SchemaViolation(format!(
                     "policy signal `{path}` source sequence length differs from parsed policy"
@@ -404,7 +557,12 @@ fn exact_value(expected: &Value, source: &Node, path: &str) -> Result<SignalValu
         (Value::Array(_), _) => Err(PolicyError::SchemaViolation(format!(
             "policy signal `{path}` source is not a sequence"
         ))),
-        (Value::Object(expected), Node::Mapping(source)) => {
+        (
+            Value::Object(expected),
+            Node::Mapping {
+                entries: source, ..
+            },
+        ) => {
             let mut values = BTreeMap::new();
             for (key, expected) in expected {
                 let Some(source) = source.iter().find_map(|(candidate, value)| {
@@ -500,11 +658,9 @@ fn attach_rule_exact_values(
                     rule_name
                 )));
             };
-            if has_number(expected) {
-                let exact = exact_value(expected, source_value, &format!("{tool_name}.{key}"))?;
+            let exact = exact_value(expected, source_value, &format!("{tool_name}.{key}"))?;
+            if has_number(expected) || matches!(exact, SignalValue::Number(_)) {
                 matcher.exact_signals.insert(key.clone(), exact);
-            } else {
-                exact_value(expected, source_value, &format!("{tool_name}.{key}"))?;
             }
         }
     }
@@ -522,7 +678,11 @@ pub(super) fn attach_exact_signal_values(
             "policy has no source `rules` sequence".to_owned(),
         ));
     };
-    let Node::Sequence(source_rules) = rules_source else {
+    let Node::Sequence {
+        values: source_rules,
+        ..
+    } = rules_source
+    else {
         return Err(PolicyError::SchemaViolation(
             "policy source `rules` is not a sequence".to_owned(),
         ));

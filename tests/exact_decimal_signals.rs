@@ -344,7 +344,7 @@ fn distinct_high_precision_signals_do_not_select_the_same_rule() {
 }
 
 #[test]
-fn finite_out_of_f64_range_policy_scalar_refuses_shape_disagreement() {
+fn finite_out_of_f64_range_signal_is_consumed_and_preserved() {
     let workspace = TempWorkspace::new("exact-decimal-range").expect("workspace creates");
     let output = run_assess(
         &workspace,
@@ -375,14 +375,17 @@ rules:
 "#,
     );
 
-    assert_eq!(output.status.code(), Some(2), "stderr: {:?}", output.stderr);
+    assert_eq!(output.status.code(), Some(0), "stderr: {:?}", output.stderr);
     let stdout = String::from_utf8(output.stdout).expect("JSON output is UTF-8");
-    assert!(stdout.contains("E_BAD_POLICY"));
-    assert!(stdout.contains("source type differs"));
+    assert!(stdout.contains("\"matched_rule\": \"exact_range\""));
+    assert!(
+        stdout.contains("1e+400"),
+        "basis lost exact token: {stdout}"
+    );
 }
 
 #[test]
-fn inline_out_of_f64_range_policy_scalar_refuses_shape_disagreement() {
+fn inline_policy_signal_keeps_an_out_of_f64_range_number_exact() {
     let workspace = TempWorkspace::new("exact-decimal-inline-policy").expect("workspace creates");
     let output = run_assess(
         &workspace,
@@ -411,10 +414,13 @@ rules:
 "#,
     );
 
-    assert_eq!(output.status.code(), Some(2), "stderr: {:?}", output.stderr);
+    assert_eq!(output.status.code(), Some(0), "stderr: {:?}", output.stderr);
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("E_BAD_POLICY"));
-    assert!(stdout.contains("source type differs"));
+    assert!(stdout.contains("\"matched_rule\": \"exact_inline\""));
+    assert!(
+        stdout.contains("1e+400"),
+        "basis lost exact token: {stdout}"
+    );
 }
 
 #[test]

@@ -286,8 +286,13 @@ string. YAML-only numeric spellings that the released tool treated as numbers (`
 used. `1_000`, `.inf`, `.nan`, and leading-zero `012` retain the released behavior of not
 matching numeric artifact values. YAML merge keys (`<<:`) remain unsupported and are refused
 when they would be needed for exact numeric recovery. A plain number that `serde_yaml` cannot
-represent with the same numeric type (for example `1e400` or an out-of-bounds exponent) is a
-typed `E_BAD_POLICY` refusal, never a rounded or silently retyped match.
+represent with the same numeric type (for example `1e400`) is recovered from the parser's exact
+source token when it remains within the core bound; only an out-of-bounds exponent is a typed
+`E_BAD_POLICY` refusal, never a rounded or silently retyped match. The bounded event-tree
+resolver accepts anchored aliases and standard core tags, but refuses recursive or expansion-bomb
+aliases with `E_BAD_POLICY`. Compatibility differences from released 0.4.1 are intentional:
+plain numeric `5` now matches `5.0` by exact numeric value, and duplicate YAML mapping keys are
+refused instead of being accepted ambiguously.
 
 Policy resolution:
 

@@ -103,26 +103,110 @@ fn yaml_numeric_spellings_released_as_non_numbers_stay_non_matching() {
 }
 
 #[test]
-fn yaml_structure_ambiguities_are_typed_policy_refusals() {
-    let workspace = TempWorkspace::new("yaml-exact-structure-errors").expect("workspace creates");
-    let artifact = r#"{"tool":"verify","version":"verify.report.v1","policy_signals":{"value":1}}"#;
-    let policies = [
+fn quoted_out_of_f64_range_policy_value_remains_a_string() {
+    let workspace = TempWorkspace::new("yaml-quoted-1e400").expect("workspace creates");
+    let output = run_assess(
+        &workspace,
+        r#"{"tool":"verify","version":"verify.report.v1","policy_signals":{"value":"1e400"}}"#,
+        &policy_for(r#""1e400""#),
+    );
+    assert_eq!(output.status.code(), Some(0), "{:?}", output.stderr);
+    let json: Value = serde_json::from_slice(&output.stdout).expect("output JSON");
+    assert_eq!(json["matched_rule"], "match");
+}
+
+#[test]
+fn yaml_aliases_and_core_tags_keep_serde_yaml_behavior() {
+    let workspace = TempWorkspace::new("yaml-exact-aliases-tags").expect("workspace creates");
+    let cases = [
         (
-            "alias",
+            "scalar_alias",
             r#"schema_version: 1
 policy_id: alias.v0
 policy_version: 1
 requires: [verify]
-default_value: &v 1
+anchor: &value 9007199254740992.2
 rules:
   - name: match
-    when: {verify: {signals: {value: *v}}}
+    when: {verify: {signals: {value: *value}}}
     then: {decision_band: PROCEED}
   - name: default_block
     default: true
-    then: {decision_band: BLOCK}
+    then: {decision_band: BLOCK, risk_code: UNHANDLED_CONDITION}
 "#,
+            r#"{"value":9007199254740992.2}"#,
         ),
+        (
+            "then_alias",
+            r#"schema_version: 1
+policy_id: then-alias.v0
+policy_version: 1
+requires: [verify]
+then_template: &then {decision_band: PROCEED}
+rules:
+  - name: match
+    when: {verify: {signals: {value: 9007199254740992.2}}}
+    then: *then
+  - name: default_block
+    default: true
+    then: {decision_band: BLOCK, risk_code: UNHANDLED_CONDITION}
+"#,
+            r#"{"value":9007199254740992.2}"#,
+        ),
+        (
+            "string_alias",
+            r#"schema_version: 1
+policy_id: string-alias.v0
+policy_version: 1
+requires: [verify]
+text: &text "9007199254740992.2"
+rules:
+  - name: match
+    when: {verify: {signals: {value: *text}}}
+    then: {decision_band: PROCEED}
+  - name: default_block
+    default: true
+    then: {decision_band: BLOCK, risk_code: UNHANDLED_CONDITION}
+"#,
+            r#"{"value":"9007199254740992.2"}"#,
+        ),
+        (
+            "core_tags",
+            r#"schema_version: 1
+policy_id: core-tags.v0
+policy_version: 1
+requires: [verify]
+rules:
+  - name: !!str match
+    when: {verify: {signals: {value: !!str 5}}}
+    then: {decision_band: !!str PROCEED}
+  - name: default_block
+    default: true
+    then: {decision_band: BLOCK, risk_code: UNHANDLED_CONDITION}
+"#,
+            r#"{"value":"5"}"#,
+        ),
+    ];
+
+    for (name, policy, artifact_signal) in cases {
+        let output = run_assess(
+            &workspace,
+            &format!(
+                r#"{{"tool":"verify","version":"verify.report.v1","policy_signals":{artifact_signal}}}"#
+            ),
+            policy,
+        );
+        assert_eq!(output.status.code(), Some(0), "{name}: {:?}", output.stderr);
+        let json: Value = serde_json::from_slice(&output.stdout).expect("output JSON");
+        assert_eq!(json["matched_rule"], "match", "{name}");
+    }
+}
+
+#[test]
+fn yaml_duplicate_keys_and_multiple_documents_are_typed_policy_refusals() {
+    let workspace = TempWorkspace::new("yaml-exact-structure-errors").expect("workspace creates");
+    let artifact = r#"{"tool":"verify","version":"verify.report.v1","policy_signals":{"value":1}}"#;
+    let policies = [
         (
             "duplicate-key",
             r#"schema_version: 1
@@ -160,21 +244,6 @@ requires: [verify]
 rules: []
 "#,
         ),
-        (
-            "tag",
-            r#"schema_version: 1
-policy_id: tag.v0
-policy_version: 1
-requires: [verify]
-rules:
-  - name: match
-    when: {verify: {signals: {value: !exact 1}}}
-    then: {decision_band: PROCEED}
-  - name: default_block
-    default: true
-    then: {decision_band: BLOCK}
-"#,
-        ),
     ];
 
     for (name, policy) in policies {
@@ -186,4 +255,36 @@ rules:
             output.stdout
         );
     }
+}
+
+#[test]
+fn yaml_recursive_and_expanding_aliases_are_typed_policy_refusals() {
+    let workspace = TempWorkspace::new("yaml-alias-safety").expect("workspace creates");
+    let artifact = r#"{"tool":"verify","version":"verify.report.v1","policy_signals":{"value":1}}"#;
+    let recursive = r#"schema_version: 1
+policy_id: recursive-alias.v0
+policy_version: 1
+requires: [verify]
+cycle: &cycle [*cycle]
+rules:
+  - name: match
+    when: {verify: {signals: {value: 1}}}
+    then: {decision_band: PROCEED}
+  - name: default_block
+    default: true
+    then: {decision_band: BLOCK, risk_code: UNHANDLED_CONDITION}
+"#;
+    let recursive_output = run_assess(&workspace, artifact, recursive);
+    assert_eq!(recursive_output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&recursive_output.stdout).contains("E_BAD_POLICY"));
+
+    let aliases = std::iter::repeat_n("*one", 1025)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let expansion = format!(
+        "schema_version: 1\npolicy_id: expansion-alias.v0\npolicy_version: 1\nrequires: [verify]\none: &one 1\nmany: [{aliases}]\nrules:\n  - name: match\n    when: {{verify: {{signals: {{value: 1}}}}}}\n    then: {{decision_band: PROCEED}}\n  - name: default_block\n    default: true\n    then: {{decision_band: BLOCK, risk_code: UNHANDLED_CONDITION}}\n"
+    );
+    let expansion_output = run_assess(&workspace, artifact, &expansion);
+    assert_eq!(expansion_output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&expansion_output.stdout).contains("E_BAD_POLICY"));
 }
