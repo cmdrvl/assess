@@ -6,6 +6,7 @@
 //! remain in `schema` and `validate`, and no YAML text is scanned by hand.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use cmdrvl_core::exact_decimal::{DecimalError, MAX_TOKEN_BYTES};
 use serde_json::Value;
@@ -22,7 +23,9 @@ const MAX_ALIAS_EXPANSIONS: usize = 1024;
 const MAX_EXPANDED_NODES: usize = 100_000;
 const MAX_EXPANDED_BYTES: usize = 16 * 1024 * 1024;
 
-#[derive(Debug, Clone)]
+type NodeRef = Rc<Node>;
+
+#[derive(Debug)]
 enum Node {
     Scalar {
         text: String,
@@ -30,11 +33,11 @@ enum Node {
         tag: Option<String>,
     },
     Sequence {
-        values: Vec<Node>,
+        values: Vec<NodeRef>,
         tag: Option<String>,
     },
     Mapping {
-        entries: Vec<(Node, Node)>,
+        entries: Vec<(NodeRef, NodeRef)>,
         tag: Option<String>,
     },
     Alias(usize),
@@ -51,13 +54,13 @@ impl Node {
 
 enum Frame {
     Sequence {
-        values: Vec<Node>,
+        values: Vec<NodeRef>,
         anchor: usize,
         tag: Option<String>,
     },
     Mapping {
-        entries: Vec<(Node, Node)>,
-        pending_key: Option<Node>,
+        entries: Vec<(NodeRef, NodeRef)>,
+        pending_key: Option<NodeRef>,
         anchor: usize,
         tag: Option<String>,
     },
@@ -66,22 +69,22 @@ enum Frame {
 #[derive(Default)]
 struct TreeBuilder {
     frames: Vec<Frame>,
-    root: Option<Node>,
+    root: Option<NodeRef>,
     error: Option<String>,
-    anchors: BTreeMap<usize, Node>,
+    anchors: BTreeMap<usize, NodeRef>,
 }
 
 impl TreeBuilder {
-    fn register_anchor(&mut self, anchor: usize, node: &Node) {
+    fn register_anchor(&mut self, anchor: usize, node: &NodeRef) {
         if anchor == 0 {
             return;
         }
-        if self.anchors.insert(anchor, node.clone()).is_some() {
+        if self.anchors.insert(anchor, Rc::clone(node)).is_some() {
             self.error = Some(format!("YAML anchor {anchor} is defined more than once"));
         }
     }
 
-    fn push(&mut self, node: Node) {
+    fn push(&mut self, node: NodeRef) {
         let Some(frame) = self.frames.last_mut() else {
             if self.root.replace(node).is_some() {
                 self.error = Some("YAML document has multiple roots".to_owned());
@@ -112,7 +115,7 @@ impl TreeBuilder {
                 anchor,
                 tag,
             } => {
-                let node = Node::Sequence { values, tag };
+                let node = Rc::new(Node::Sequence { values, tag });
                 self.register_anchor(anchor, &node);
                 self.push(node);
             }
@@ -125,7 +128,7 @@ impl TreeBuilder {
                 if pending_key.is_some() {
                     self.error = Some("YAML mapping has a key without a value".to_owned());
                 } else {
-                    let node = Node::Mapping { entries, tag };
+                    let node = Rc::new(Node::Mapping { entries, tag });
                     self.register_anchor(anchor, &node);
                     self.push(node);
                 }
@@ -170,15 +173,15 @@ impl EventReceiver for TreeBuilder {
             | Event::DocumentStart
             | Event::DocumentEnd => {}
             Event::Scalar(text, style, anchor, tag) => {
-                let node = Node::Scalar {
+                let node = Rc::new(Node::Scalar {
                     text,
                     style,
                     tag: tag.as_ref().map(tag_name),
-                };
+                });
                 self.register_anchor(anchor, &node);
                 self.push(node);
             }
-            Event::Alias(anchor) => self.push(Node::Alias(anchor)),
+            Event::Alias(anchor) => self.push(Rc::new(Node::Alias(anchor))),
             Event::SequenceStart(anchor, tag) => self.frames.push(Frame::Sequence {
                 values: Vec::new(),
                 anchor,
@@ -201,7 +204,7 @@ impl EventReceiver for TreeBuilder {
     }
 }
 
-fn parse_tree(bytes: &[u8]) -> Result<Node, PolicyError> {
+fn parse_tree(bytes: &[u8]) -> Result<NodeRef, PolicyError> {
     let source = std::str::from_utf8(bytes).map_err(|error| {
         PolicyError::SchemaViolation(format!("policy YAML is not UTF-8: {error}"))
     })?;
@@ -220,7 +223,7 @@ fn parse_tree(bytes: &[u8]) -> Result<Node, PolicyError> {
     })?;
     let mut budget = ExpansionBudget::default();
     let mut active = BTreeSet::new();
-    measure_expanded_size(&root, &builder.anchors, &mut active, &mut budget)?;
+    measure_alias_expansions(&root, &builder.anchors, &mut active, &mut budget)?;
     let mut active = BTreeSet::new();
     let mut expansions = 0;
     resolve_aliases(&root, &builder.anchors, &mut active, &mut expansions)
@@ -254,13 +257,45 @@ impl ExpansionBudget {
     }
 }
 
-fn measure_expanded_size(
-    node: &Node,
-    anchors: &BTreeMap<usize, Node>,
+fn measure_alias_expansions(
+    node: &NodeRef,
+    anchors: &BTreeMap<usize, NodeRef>,
     active: &mut BTreeSet<usize>,
     budget: &mut ExpansionBudget,
 ) -> Result<(), PolicyError> {
-    match node {
+    match node.as_ref() {
+        Node::Scalar { .. } => Ok(()),
+        Node::Alias(anchor) => {
+            if !active.insert(*anchor) {
+                return Err(PolicyError::SchemaViolation(format!(
+                    "recursive YAML alias {anchor} is unsupported"
+                )));
+            }
+            let anchored = anchors.get(anchor).ok_or_else(|| {
+                PolicyError::SchemaViolation(format!("YAML alias {anchor} has no anchor"))
+            });
+            let measured = anchored
+                .and_then(|anchored| measure_expanded_subtree(anchored, anchors, active, budget));
+            active.remove(anchor);
+            measured
+        }
+        Node::Sequence { values, .. } => values
+            .iter()
+            .try_for_each(|value| measure_alias_expansions(value, anchors, active, budget)),
+        Node::Mapping { entries, .. } => entries.iter().try_for_each(|(key, value)| {
+            measure_alias_expansions(key, anchors, active, budget)?;
+            measure_alias_expansions(value, anchors, active, budget)
+        }),
+    }
+}
+
+fn measure_expanded_subtree(
+    node: &NodeRef,
+    anchors: &BTreeMap<usize, NodeRef>,
+    active: &mut BTreeSet<usize>,
+    budget: &mut ExpansionBudget,
+) -> Result<(), PolicyError> {
+    match node.as_ref() {
         Node::Scalar { text, .. } => {
             budget.account(1, std::mem::size_of::<Node>().saturating_add(text.len()))
         }
@@ -274,7 +309,7 @@ fn measure_expanded_size(
                 PolicyError::SchemaViolation(format!("YAML alias {anchor} has no anchor"))
             });
             let measured = anchored
-                .and_then(|anchored| measure_expanded_size(anchored, anchors, active, budget));
+                .and_then(|anchored| measure_expanded_subtree(anchored, anchors, active, budget));
             active.remove(anchor);
             measured
         }
@@ -289,7 +324,7 @@ fn measure_expanded_size(
                 })?;
             budget.account(1, std::mem::size_of::<Node>().saturating_add(slots))?;
             for value in values {
-                measure_expanded_size(value, anchors, active, budget)?;
+                measure_expanded_subtree(value, anchors, active, budget)?;
             }
             Ok(())
         }
@@ -304,8 +339,8 @@ fn measure_expanded_size(
                 })?;
             budget.account(1, std::mem::size_of::<Node>().saturating_add(slots))?;
             for (key, value) in entries {
-                measure_expanded_size(key, anchors, active, budget)?;
-                measure_expanded_size(value, anchors, active, budget)?;
+                measure_expanded_subtree(key, anchors, active, budget)?;
+                measure_expanded_subtree(value, anchors, active, budget)?;
             }
             Ok(())
         }
@@ -313,13 +348,13 @@ fn measure_expanded_size(
 }
 
 fn resolve_aliases(
-    node: &Node,
-    anchors: &BTreeMap<usize, Node>,
+    node: &NodeRef,
+    anchors: &BTreeMap<usize, NodeRef>,
     active: &mut BTreeSet<usize>,
     expansions: &mut usize,
-) -> Result<Node, PolicyError> {
-    match node {
-        Node::Scalar { .. } => Ok(node.clone()),
+) -> Result<NodeRef, PolicyError> {
+    match node.as_ref() {
+        Node::Scalar { .. } => Ok(Rc::clone(node)),
         Node::Alias(anchor) => {
             *expansions += 1;
             if *expansions > MAX_ALIAS_EXPANSIONS {
@@ -340,14 +375,14 @@ fn resolve_aliases(
             active.remove(anchor);
             resolved
         }
-        Node::Sequence { values, tag } => Ok(Node::Sequence {
+        Node::Sequence { values, tag } => Ok(Rc::new(Node::Sequence {
             values: values
                 .iter()
                 .map(|value| resolve_aliases(value, anchors, active, expansions))
                 .collect::<Result<_, _>>()?,
             tag: tag.clone(),
-        }),
-        Node::Mapping { entries, tag } => Ok(Node::Mapping {
+        })),
+        Node::Mapping { entries, tag } => Ok(Rc::new(Node::Mapping {
             entries: entries
                 .iter()
                 .map(|(key, value)| {
@@ -358,7 +393,7 @@ fn resolve_aliases(
                 })
                 .collect::<Result<_, PolicyError>>()?,
             tag: tag.clone(),
-        }),
+        })),
     }
 }
 
@@ -366,9 +401,9 @@ fn mapping_entry<'a>(node: &'a Node, key: &str) -> Option<&'a Node> {
     let Node::Mapping { entries, .. } = node else {
         return None;
     };
-    entries
-        .iter()
-        .find_map(|(candidate, value)| (candidate.scalar_text() == Some(key)).then_some(value))
+    entries.iter().find_map(|(candidate, value)| {
+        (candidate.scalar_text() == Some(key)).then_some(value.as_ref())
+    })
 }
 
 fn mapping_keys(node: &Node, path: &str) -> Result<BTreeSet<String>, PolicyError> {

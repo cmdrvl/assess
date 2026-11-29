@@ -307,6 +307,50 @@ fn yaml_alias_expanded_size_bomb_is_refused_before_cloning() {
     assert!(String::from_utf8_lossy(&output.stdout).contains("E_BAD_POLICY"));
 }
 
+fn large_policy_signal(sequence: &str) -> String {
+    format!(
+        "schema_version: 1\npolicy_id: large-signal.v0\npolicy_version: 1\nrequires: [verify]\nrules:\n  - name: match\n    when:\n      verify:\n        signals:\n          value: {sequence}\n    then: {{decision_band: PROCEED}}\n  - name: default_block\n    default: true\n    then: {{decision_band: BLOCK, risk_code: UNHANDLED_CONDITION}}\n"
+    )
+}
+
+fn repeated_yaml_values(count: usize, value: &str) -> String {
+    std::iter::repeat_n(value, count)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+#[test]
+fn nested_anchors_without_aliases_are_not_cloned_or_refused() {
+    let workspace = TempWorkspace::new("yaml-nested-anchors-no-alias").expect("workspace creates");
+    let values = repeated_yaml_values(100_000, "false");
+    let mut nested = format!("[{values}]");
+    for anchor in (0..120).rev() {
+        nested = format!("&anchor{anchor} [{nested}]");
+    }
+    let output = run_assess(
+        &workspace,
+        r#"{"tool":"verify","version":"verify.report.v1","policy_signals":{"value":0}}"#,
+        &large_policy_signal(&nested),
+    );
+    assert_eq!(output.status.code(), Some(3), "stderr: {:?}", output.stderr);
+    let json: Value = serde_json::from_slice(&output.stdout).expect("output JSON");
+    assert_eq!(json["matched_rule"], "default_block");
+}
+
+#[test]
+fn large_signal_without_aliases_is_not_limited_as_expansion() {
+    let workspace = TempWorkspace::new("yaml-large-no-alias").expect("workspace creates");
+    let values = repeated_yaml_values(120_000, "false");
+    let output = run_assess(
+        &workspace,
+        r#"{"tool":"verify","version":"verify.report.v1","policy_signals":{"value":0}}"#,
+        &large_policy_signal(&format!("[{values}]")),
+    );
+    assert_eq!(output.status.code(), Some(3), "stderr: {:?}", output.stderr);
+    let json: Value = serde_json::from_slice(&output.stdout).expect("output JSON");
+    assert_eq!(json["matched_rule"], "default_block");
+}
+
 #[test]
 fn yaml_reused_and_moderately_large_aliases_still_match() {
     let workspace = TempWorkspace::new("yaml-alias-legitimate-size").expect("workspace creates");
