@@ -3,6 +3,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::signal::SignalValue;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PolicyFile {
     pub schema_version: u32,
@@ -39,6 +41,9 @@ pub struct ToolMatcher {
     pub refusal: Option<String>,
     #[serde(default)]
     pub signals: BTreeMap<String, Value>,
+    /// Exact numeric signal forms recovered from the original YAML token.
+    #[serde(skip)]
+    pub exact_signals: BTreeMap<String, SignalValue>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

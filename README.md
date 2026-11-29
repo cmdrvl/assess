@@ -275,6 +275,10 @@ A policy declares:
 - `default`: exactly one rule must be marked as the default fallback
 
 v0 uses exact-equality matching only. No CEL, no expression engine, no numeric-threshold DSL.
+Numeric signal values are parsed from their original JSON or policy token with the shared
+bounded exact-decimal type: equal spellings have equal identity, distinct values never collapse,
+and JSON strings remain strings. This path does not convert values through `f64`; a token outside
+the core bounds is a typed `E_BAD_ARTIFACT` or `E_BAD_POLICY` refusal rather than a rounded value.
 
 Policy resolution:
 
@@ -292,7 +296,7 @@ When assess cannot produce a valid decision, it emits a structured refusal envel
 | `E_BAD_POLICY` | Policy file is malformed YAML or fails schema validation |
 | `E_AMBIGUOUS_POLICY` | Both `--policy` and `--policy-id` were specified |
 | `E_UNKNOWN_POLICY` | Policy ID could not be resolved from search paths |
-| `E_BAD_ARTIFACT` | An artifact file could not be read or parsed as JSON |
+| `E_BAD_ARTIFACT` | An artifact file could not be read, parsed as JSON, or contains an out-of-bounds exact signal number |
 | `E_DUPLICATE_TOOL` | Multiple artifacts claim the same upstream tool |
 | `E_INCOMPLETE_BASIS` | Required tools are missing from the evidence bundle |
 | `E_MISSING_RULE` | No rule matched the evidence (should not happen with a default rule) |

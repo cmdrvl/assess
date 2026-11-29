@@ -80,6 +80,7 @@ mod tests {
                             outcome_in: None,
                             refusal: None,
                             signals: BTreeMap::<String, Value>::new(),
+                            exact_signals: BTreeMap::new(),
                         },
                     )])),
                     then: ThenClause {

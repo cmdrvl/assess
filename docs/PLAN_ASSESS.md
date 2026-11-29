@@ -296,7 +296,7 @@ rules:
 
 ## Policy signals
 
-To keep `assess` narrow without losing useful nuance, tools that currently expose only raw metrics add **discrete, tool-owned `policy_signals`**. `assess` may match these exact values, but it does not compare raw numbers or traverse arbitrary JSON.
+To keep `assess` narrow without losing useful nuance, tools that currently expose only raw metrics add **discrete, tool-owned `policy_signals`**. `assess` matches these values by exact equality, without a numeric ordering or tolerance DSL. Numeric signal values are parsed from their original JSON or policy token with cmdrvl-core's bounded exact-decimal type: equal spellings are equal, distinct values never collapse, JSON strings remain strings, and no decision path converts a signal through `f64`. Out-of-bounds artifact or policy numbers become typed refusals (`E_BAD_ARTIFACT` or `E_BAD_POLICY`) rather than rounded values.
 
 - `shape.policy_signals.compatibility_band`: `FULL | PARTIAL | BROKEN`
 - `rvl.policy_signals.missingness_band`: `TOLERABLE | SEVERE` (only when `refusal.code = E_MISSINGNESS`)

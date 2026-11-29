@@ -3,6 +3,7 @@ mod support;
 use serde_json::json;
 
 use assess::bundle::{BundleError, derive::canonical_tool, load};
+use assess::signal::SignalValue;
 
 #[test]
 fn canonical_tool_prefers_explicit_tool_then_version_fallback() {
@@ -43,9 +44,10 @@ fn load_builds_full_basis_and_sorted_observed_tools() -> Result<(), Box<dyn std:
 
     let verify = bundle.get("verify").expect("verify artifact should exist");
     assert_eq!(verify.outcome.as_deref(), Some("PASS"));
+    let expected_signal = SignalValue::from_json_value(json!("CLEAN")).unwrap();
     assert_eq!(
         verify.policy_signals.get("severity_band"),
-        Some(&json!("CLEAN"))
+        Some(&expected_signal)
     );
 
     let rvl = bundle

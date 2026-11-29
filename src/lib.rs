@@ -8,6 +8,7 @@ pub mod output;
 pub mod paths;
 pub mod policy;
 pub mod refusal;
+pub mod signal;
 pub mod witness;
 
 use std::path::Path;

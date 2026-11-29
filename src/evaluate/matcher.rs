@@ -1,5 +1,6 @@
 use crate::bundle::{ArtifactBundle, ArtifactReport};
 use crate::policy::{PolicyFile, ToolMatcher, WhenClause};
+use crate::signal::SignalValue;
 
 pub fn has_default_rule(policy: &PolicyFile) -> bool {
     policy.rules.iter().any(|rule| rule.default)
@@ -59,8 +60,16 @@ fn matches_tool(conditions: &ToolMatcher, report: &ArtifactReport) -> bool {
 
     // Check signals exact equality
     for (key, expected_value) in &conditions.signals {
-        match report.policy_signals.get(key) {
-            Some(actual_value) if actual_value == expected_value => {}
+        let Some(actual_value) = report.policy_signals.get(key) else {
+            return false;
+        };
+        let expected_exact = conditions
+            .exact_signals
+            .get(key)
+            .cloned()
+            .or_else(|| SignalValue::from_json_value(expected_value.clone()).ok());
+        match expected_exact {
+            Some(expected_value) if actual_value == &expected_value => {}
             _ => return false,
         }
     }
@@ -95,6 +104,7 @@ mod tests {
             outcome_in: None,
             refusal: None,
             signals: BTreeMap::new(),
+            exact_signals: BTreeMap::new(),
         }
     }
 
@@ -167,9 +177,10 @@ mod tests {
     #[test]
     fn signals_exact_match() {
         let mut report = make_report(Some("COMPATIBLE"));
-        report
-            .policy_signals
-            .insert("compatibility_band".to_owned(), json!("FULL"));
+        report.policy_signals.insert(
+            "compatibility_band".to_owned(),
+            SignalValue::from_json_value(json!("FULL")).unwrap(),
+        );
 
         let mut conditions = make_conditions();
         conditions.outcome = Some("COMPATIBLE".to_owned());
@@ -182,9 +193,10 @@ mod tests {
     #[test]
     fn signals_value_mismatch() {
         let mut report = make_report(Some("COMPATIBLE"));
-        report
-            .policy_signals
-            .insert("compatibility_band".to_owned(), json!("PARTIAL"));
+        report.policy_signals.insert(
+            "compatibility_band".to_owned(),
+            SignalValue::from_json_value(json!("PARTIAL")).unwrap(),
+        );
 
         let mut conditions = make_conditions();
         conditions
@@ -220,7 +232,10 @@ mod tests {
                 code: "E_MISSINGNESS".to_owned(),
                 message: None,
             }),
-            policy_signals: BTreeMap::from([("missingness_band".to_owned(), json!("TOLERABLE"))]),
+            policy_signals: BTreeMap::from([(
+                "missingness_band".to_owned(),
+                SignalValue::from_json_value(json!("TOLERABLE")).unwrap(),
+            )]),
         };
 
         let conditions = ToolMatcher {
@@ -228,6 +243,7 @@ mod tests {
             outcome_in: None,
             refusal: Some("E_MISSINGNESS".to_owned()),
             signals: BTreeMap::from([("missingness_band".to_owned(), json!("TOLERABLE"))]),
+            exact_signals: BTreeMap::new(),
         };
         assert!(matches_tool(&conditions, &report));
     }
@@ -241,6 +257,7 @@ mod tests {
                 outcome_in: None,
                 refusal: None,
                 signals: BTreeMap::<String, Value>::new(),
+                exact_signals: BTreeMap::new(),
             },
         )]);
 

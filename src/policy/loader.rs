@@ -6,6 +6,7 @@ use std::{
 use sha2::{Digest, Sha256};
 
 use crate::paths;
+use crate::signal::SignalValue;
 
 use super::{PolicyError, PolicyFile, validate};
 
@@ -187,11 +188,12 @@ fn parse_loaded_policy(
     location: String,
     source: PolicySource,
 ) -> Result<LoadedPolicy, PolicyError> {
-    let policy: PolicyFile =
+    let mut policy: PolicyFile =
         serde_yaml::from_slice(bytes).map_err(|source_error| PolicyError::YamlParse {
             location,
             source: source_error,
         })?;
+    attach_exact_signal_values(&mut policy, bytes)?;
     validate(&policy)?;
 
     Ok(LoadedPolicy {
@@ -199,6 +201,236 @@ fn parse_loaded_policy(
         sha256: policy_sha256(bytes),
         source,
     })
+}
+
+fn attach_exact_signal_values(policy: &mut PolicyFile, bytes: &[u8]) -> Result<(), PolicyError> {
+    let source = String::from_utf8_lossy(bytes);
+    let mut current_rule: Option<String> = None;
+    let mut when_indent = None;
+    let mut current_tool: Option<String> = None;
+    let mut signals_indent = None;
+
+    for line in source.lines() {
+        let indent = line.len() - line.trim_start_matches(' ').len();
+        let trimmed = line.trim();
+
+        if let Some(name) = trimmed.strip_prefix("- name:") {
+            current_rule = Some(yaml_scalar(name));
+            when_indent = None;
+            current_tool = None;
+            signals_indent = None;
+            continue;
+        }
+
+        if trimmed == "when:" {
+            when_indent = Some(indent);
+            current_tool = None;
+            signals_indent = None;
+            continue;
+        }
+
+        let Some(active_when_indent) = when_indent else {
+            continue;
+        };
+        if indent <= active_when_indent {
+            current_tool = None;
+            signals_indent = None;
+            continue;
+        }
+
+        if let Some(active_signals_indent) = signals_indent
+            && indent <= active_signals_indent
+        {
+            signals_indent = None;
+        }
+
+        if let Some(value) = trimmed.strip_prefix("signals:") {
+            let value = value.trim();
+            if value.is_empty() {
+                if current_tool.is_some() {
+                    signals_indent = Some(indent);
+                }
+            } else if let Some(tool_name) = current_tool.as_deref()
+                && let Some(entries) = flow_map_entries(value)
+            {
+                for (key, value) in entries {
+                    attach_exact_signal_value(
+                        policy,
+                        current_rule.as_deref(),
+                        Some(tool_name),
+                        &key,
+                        &value,
+                    )?;
+                }
+            }
+            continue;
+        }
+
+        if signals_indent.is_none()
+            && trimmed.ends_with(':')
+            && !trimmed.starts_with('-')
+            && indent > active_when_indent
+        {
+            current_tool = Some(yaml_scalar(&trimmed[..trimmed.len() - 1]));
+            continue;
+        }
+
+        let Some(active_signals_indent) = signals_indent else {
+            continue;
+        };
+        if indent <= active_signals_indent {
+            continue;
+        }
+
+        let Some((raw_key, raw_value)) = trimmed.split_once(':') else {
+            continue;
+        };
+        let key = yaml_scalar(raw_key);
+        let value = raw_value.split('#').next().unwrap_or_default().trim();
+        if value.is_empty() || value.starts_with('[') || value.starts_with('{') {
+            continue;
+        }
+
+        attach_exact_signal_value(
+            policy,
+            current_rule.as_deref(),
+            current_tool.as_deref(),
+            &key,
+            value,
+        )?;
+    }
+
+    Ok(())
+}
+
+fn attach_exact_signal_value(
+    policy: &mut PolicyFile,
+    rule_name: Option<&str>,
+    tool_name: Option<&str>,
+    key: &str,
+    value: &str,
+) -> Result<(), PolicyError> {
+    let Some(rule_name) = rule_name else {
+        return Ok(());
+    };
+    let Some(tool_name) = tool_name else {
+        return Ok(());
+    };
+    let Some(rule) = policy.rules.iter_mut().find(|rule| rule.name == rule_name) else {
+        return Ok(());
+    };
+    let Some(matcher) = rule.when.as_mut().and_then(|when| when.get_mut(tool_name)) else {
+        return Ok(());
+    };
+    if !matcher.signals.contains_key(key) && !looks_like_json_number(value) {
+        return Ok(());
+    }
+
+    match SignalValue::from_number_token(value) {
+        Ok(exact) => {
+            matcher.exact_signals.insert(key.to_owned(), exact);
+        }
+        Err(error) if looks_like_json_number(value) => {
+            return Err(PolicyError::SchemaViolation(format!(
+                "policy signal `{tool_name}.{key}` has an unsupported exact number: {error}"
+            )));
+        }
+        Err(_) => {}
+    }
+    Ok(())
+}
+
+fn flow_map_entries(value: &str) -> Option<Vec<(String, String)>> {
+    if !value.starts_with('{') || !value.ends_with('}') {
+        return None;
+    }
+    split_flow(value[1..value.len() - 1].trim(), ',')
+        .into_iter()
+        .filter_map(|entry| {
+            let (key, value) = split_flow_once(entry, ':')?;
+            Some((yaml_scalar(key), value.trim().to_owned()))
+        })
+        .collect::<Vec<_>>()
+        .into()
+}
+
+fn split_flow(value: &str, delimiter: char) -> Vec<&str> {
+    let mut pieces = Vec::new();
+    let mut start = 0;
+    let mut depth = 0usize;
+    let mut quote = None;
+    let mut escaped = false;
+
+    for (index, character) in value.char_indices() {
+        if let Some(active_quote) = quote {
+            if active_quote == '"' && character == '\\' && !escaped {
+                escaped = true;
+                continue;
+            }
+            if character == active_quote && !escaped {
+                quote = None;
+            }
+            escaped = false;
+            continue;
+        }
+        match character {
+            '\'' | '"' => quote = Some(character),
+            '{' | '[' => depth += 1,
+            '}' | ']' => depth = depth.saturating_sub(1),
+            _ if character == delimiter && depth == 0 => {
+                pieces.push(value[start..index].trim());
+                start = index + character.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    pieces.push(value[start..].trim());
+    pieces
+}
+
+fn split_flow_once(value: &str, delimiter: char) -> Option<(&str, &str)> {
+    let mut depth = 0usize;
+    let mut quote = None;
+    let mut escaped = false;
+
+    for (index, character) in value.char_indices() {
+        if let Some(active_quote) = quote {
+            if active_quote == '"' && character == '\\' && !escaped {
+                escaped = true;
+                continue;
+            }
+            if character == active_quote && !escaped {
+                quote = None;
+            }
+            escaped = false;
+            continue;
+        }
+        match character {
+            '\'' | '"' => quote = Some(character),
+            '{' | '[' => depth += 1,
+            '}' | ']' => depth = depth.saturating_sub(1),
+            _ if character == delimiter && depth == 0 => {
+                return Some((
+                    value[..index].trim(),
+                    value[index + character.len_utf8()..].trim(),
+                ));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn yaml_scalar(value: &str) -> String {
+    value.trim().trim_matches(['\"', '\'']).to_owned()
+}
+
+fn looks_like_json_number(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().any(|ch| ch.is_ascii_digit())
+        && value
+            .chars()
+            .all(|ch| ch.is_ascii_digit() || matches!(ch, '+' | '-' | '.' | 'e' | 'E'))
 }
 
 fn yaml_candidates(directory: &Path) -> Result<Vec<PathBuf>, PolicyError> {
