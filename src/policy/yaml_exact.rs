@@ -19,6 +19,8 @@ use crate::signal::{SignalValue, SignalValueError};
 use super::{PolicyError, PolicyFile};
 
 const MAX_ALIAS_EXPANSIONS: usize = 1024;
+const MAX_EXPANDED_NODES: usize = 100_000;
+const MAX_EXPANDED_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 enum Node {
@@ -216,9 +218,98 @@ fn parse_tree(bytes: &[u8]) -> Result<Node, PolicyError> {
     let root = builder.root.ok_or_else(|| {
         PolicyError::SchemaViolation("policy YAML has no document root".to_owned())
     })?;
+    let mut budget = ExpansionBudget::default();
+    let mut active = BTreeSet::new();
+    measure_expanded_size(&root, &builder.anchors, &mut active, &mut budget)?;
     let mut active = BTreeSet::new();
     let mut expansions = 0;
     resolve_aliases(&root, &builder.anchors, &mut active, &mut expansions)
+}
+
+#[derive(Default)]
+struct ExpansionBudget {
+    nodes: usize,
+    bytes: usize,
+}
+
+impl ExpansionBudget {
+    fn account(&mut self, nodes: usize, bytes: usize) -> Result<(), PolicyError> {
+        self.nodes = self.nodes.checked_add(nodes).ok_or_else(|| {
+            PolicyError::SchemaViolation("YAML alias expansion node count overflowed".to_owned())
+        })?;
+        self.bytes = self.bytes.checked_add(bytes).ok_or_else(|| {
+            PolicyError::SchemaViolation("YAML alias expansion byte count overflowed".to_owned())
+        })?;
+        if self.nodes > MAX_EXPANDED_NODES {
+            return Err(PolicyError::SchemaViolation(format!(
+                "YAML alias expansion exceeds the {MAX_EXPANDED_NODES}-node safety bound"
+            )));
+        }
+        if self.bytes > MAX_EXPANDED_BYTES {
+            return Err(PolicyError::SchemaViolation(format!(
+                "YAML alias expansion exceeds the {MAX_EXPANDED_BYTES}-byte safety bound"
+            )));
+        }
+        Ok(())
+    }
+}
+
+fn measure_expanded_size(
+    node: &Node,
+    anchors: &BTreeMap<usize, Node>,
+    active: &mut BTreeSet<usize>,
+    budget: &mut ExpansionBudget,
+) -> Result<(), PolicyError> {
+    match node {
+        Node::Scalar { text, .. } => {
+            budget.account(1, std::mem::size_of::<Node>().saturating_add(text.len()))
+        }
+        Node::Alias(anchor) => {
+            if !active.insert(*anchor) {
+                return Err(PolicyError::SchemaViolation(format!(
+                    "recursive YAML alias {anchor} is unsupported"
+                )));
+            }
+            let anchored = anchors.get(anchor).ok_or_else(|| {
+                PolicyError::SchemaViolation(format!("YAML alias {anchor} has no anchor"))
+            });
+            let measured = anchored
+                .and_then(|anchored| measure_expanded_size(anchored, anchors, active, budget));
+            active.remove(anchor);
+            measured
+        }
+        Node::Sequence { values, .. } => {
+            let slots = values
+                .len()
+                .checked_mul(std::mem::size_of::<Node>())
+                .ok_or_else(|| {
+                    PolicyError::SchemaViolation(
+                        "YAML alias expansion sequence size overflowed".to_owned(),
+                    )
+                })?;
+            budget.account(1, std::mem::size_of::<Node>().saturating_add(slots))?;
+            for value in values {
+                measure_expanded_size(value, anchors, active, budget)?;
+            }
+            Ok(())
+        }
+        Node::Mapping { entries, .. } => {
+            let slots = entries
+                .len()
+                .checked_mul(std::mem::size_of::<(Node, Node)>())
+                .ok_or_else(|| {
+                    PolicyError::SchemaViolation(
+                        "YAML alias expansion mapping size overflowed".to_owned(),
+                    )
+                })?;
+            budget.account(1, std::mem::size_of::<Node>().saturating_add(slots))?;
+            for (key, value) in entries {
+                measure_expanded_size(key, anchors, active, budget)?;
+                measure_expanded_size(value, anchors, active, budget)?;
+            }
+            Ok(())
+        }
+    }
 }
 
 fn resolve_aliases(

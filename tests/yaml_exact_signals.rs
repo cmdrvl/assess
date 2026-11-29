@@ -288,3 +288,61 @@ rules:
     assert_eq!(expansion_output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&expansion_output.stdout).contains("E_BAD_POLICY"));
 }
+
+#[test]
+fn yaml_alias_expanded_size_bomb_is_refused_before_cloning() {
+    let workspace = TempWorkspace::new("yaml-alias-expanded-size-bomb").expect("workspace creates");
+    let artifact = r#"{"tool":"verify","version":"verify.report.v1","policy_signals":{"value":0}}"#;
+    let big = std::iter::repeat_n("0", 20_000)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let aliases = std::iter::repeat_n("*big", 1_000)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let policy = format!(
+        "schema_version: 1\npolicy_id: expanded-size-bomb.v0\npolicy_version: 1\nrequires: [verify]\nrules:\n  - name: match\n    when:\n      verify:\n        signals:\n          value: [&big [{big}], {aliases}]\n    then: {{decision_band: PROCEED}}\n  - name: default_block\n    default: true\n    then: {{decision_band: BLOCK, risk_code: UNHANDLED_CONDITION}}\n"
+    );
+    let output = run_assess(&workspace, artifact, &policy);
+    assert_eq!(output.status.code(), Some(2), "stderr: {:?}", output.stderr);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("E_BAD_POLICY"));
+}
+
+#[test]
+fn yaml_reused_and_moderately_large_aliases_still_match() {
+    let workspace = TempWorkspace::new("yaml-alias-legitimate-size").expect("workspace creates");
+    let reused = run_assess(
+        &workspace,
+        r#"{"tool":"verify","version":"verify.report.v1","policy_signals":{"value":[1,1,1,1]}}"#,
+        r#"schema_version: 1
+policy_id: reused-alias.v0
+policy_version: 1
+requires: [verify]
+one: &one 1
+rules:
+  - name: match
+    when: {verify: {signals: {value: [*one, *one, *one, *one]}}}
+    then: {decision_band: PROCEED}
+  - name: default_block
+    default: true
+    then: {decision_band: BLOCK, risk_code: UNHANDLED_CONDITION}
+"#,
+    );
+    assert_eq!(reused.status.code(), Some(0), "stderr: {:?}", reused.stderr);
+
+    let values = (0..256).map(|value| value.to_string()).collect::<Vec<_>>();
+    let values_text = values.join(", ");
+    let artifact = format!(
+        r#"{{"tool":"verify","version":"verify.report.v1","policy_signals":{{"value":[{}]}}}}"#,
+        values_text
+    );
+    let policy = format!(
+        "schema_version: 1\npolicy_id: moderate-alias.v0\npolicy_version: 1\nrequires: [verify]\nmoderate: &moderate [{values_text}]\nrules:\n  - name: match\n    when: {{verify: {{signals: {{value: *moderate}}}}}}\n    then: {{decision_band: PROCEED}}\n  - name: default_block\n    default: true\n    then: {{decision_band: BLOCK, risk_code: UNHANDLED_CONDITION}}\n"
+    );
+    let moderate = run_assess(&workspace, &artifact, &policy);
+    assert_eq!(
+        moderate.status.code(),
+        Some(0),
+        "stderr: {:?}",
+        moderate.stderr
+    );
+}

@@ -290,7 +290,9 @@ represent with the same numeric type (for example `1e400`) is recovered from the
 source token when it remains within the core bound; only an out-of-bounds exponent is a typed
 `E_BAD_POLICY` refusal, never a rounded or silently retyped match. The bounded event-tree
 resolver accepts anchored aliases and standard core tags, but refuses recursive or expansion-bomb
-aliases with `E_BAD_POLICY`. Compatibility differences from released 0.4.1 are intentional:
+aliases with `E_BAD_POLICY`. Alias expansion is capped at 100,000 expanded nodes and a
+conservative 16 MiB expanded-node estimate, checked before alias subtrees are cloned. Compatibility
+differences from released 0.4.1 are intentional:
 plain numeric `5` now matches `5.0` by exact numeric value, and duplicate YAML mapping keys are
 refused instead of being accepted ambiguously.
 
