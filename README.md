@@ -192,6 +192,7 @@ The upstream spine tools each answer different questions:
 - `shape`: can these artifacts be compared?
 - `rvl`: what materially changed?
 - `verify`: did declared constraints hold?
+- `coverage`: does the observed population cover the claimed universe and meet statistical adequacy?
 - `benchmark`: did the extracted facts match gold truth?
 
 But after those reports exist, something still has to decide what to do next.
@@ -229,6 +230,7 @@ But after those reports exist, something still has to decide what to do next.
 That means:
 
 - `verify` stays the constraint primitive
+- `coverage` stays the population coverage and statistical adequacy primitive
 - `benchmark` stays the scoring primitive
 - `assess` stays the decision primitive
 
@@ -239,7 +241,7 @@ That means:
 `assess` sits after the evidence-producing tools and before sealing:
 
 ```text
-shape / rvl / verify / benchmark -> assess -> pack
+shape / rvl / verify / coverage / benchmark -> assess -> pack
 ```
 
 Related tools:
@@ -249,6 +251,7 @@ Related tools:
 | Structural comparability | `shape` |
 | Material delta analysis | `rvl` |
 | Constraint validation | `verify` |
+| Population coverage & statistical adequacy | [`coverage`](https://github.com/cmdrvl/coverage) |
 | Gold-set correctness scoring | `benchmark` |
 | Evidence sealing | `pack` |
 
