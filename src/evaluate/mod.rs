@@ -17,6 +17,8 @@ pub struct Decision {
 pub enum EvalError {
     #[error("incomplete basis: missing tools {missing:?}")]
     IncompleteBasis { missing: Vec<String> },
+    #[error("invalid binding for role `{role}`: {message}")]
+    BadBinding { role: String, message: String },
     #[error("no rule matched and no default rule exists")]
     NoMatchingRule,
 }
@@ -25,6 +27,7 @@ impl EvalError {
     pub const fn refusal_code(&self) -> RefusalCode {
         match self {
             Self::IncompleteBasis { .. } => RefusalCode::IncompleteBasis,
+            Self::BadBinding { .. } => RefusalCode::BadArtifact,
             Self::NoMatchingRule => RefusalCode::MissingRule,
         }
     }
@@ -37,6 +40,24 @@ impl EvalError {
 /// 3. Default rule always matches when reached.
 /// 4. Returns `EvalError::NoMatchingRule` if nothing matches.
 pub fn evaluate(policy: &PolicyFile, bundle: &ArtifactBundle) -> Result<Decision, EvalError> {
+    for entry in bundle.basis() {
+        let key = entry.binding_key();
+        match policy.roles.get(key) {
+            Some(binding) if binding.tool != entry.tool => {
+                return Err(EvalError::BadBinding {
+                    role: key.to_owned(),
+                    message: format!("expected tool `{}`, got `{}`", binding.tool, entry.tool),
+                });
+            }
+            None if entry.role.is_some() => {
+                return Err(EvalError::BadBinding {
+                    role: key.to_owned(),
+                    message: "role is missing from policy roles".to_owned(),
+                });
+            }
+            _ => {}
+        }
+    }
     check_requires(policy, bundle)?;
 
     let observed = bundle.observed_tools();
@@ -96,6 +117,7 @@ mod tests {
             policy_id: "test.v0".to_owned(),
             policy_version: 1,
             description: None,
+            roles: BTreeMap::new(),
             requires: requires.into_iter().map(String::from).collect(),
             rules,
         }

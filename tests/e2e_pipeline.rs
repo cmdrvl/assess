@@ -54,6 +54,98 @@ fn schema_output_is_valid_json() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+#[test]
+fn typed_artifact_roles_keep_same_tool_reports_distinct() -> Result<(), Box<dyn std::error::Error>>
+{
+    let dir = unique_dir("typed-roles");
+    let policy = write_policy(
+        &dir,
+        "roles.yaml",
+        r#"
+schema_version: 1
+policy_id: role-test
+policy_version: 1
+requires: [verify_ground, verify_run]
+roles:
+  verify_ground: {tool: verify}
+  verify_run: {tool: verify}
+rules:
+  - name: checks
+    when:
+      verify_ground: {outcome: PASS}
+      verify_run: {outcome: FAIL, signals: {severity_band: WARN_ONLY}}
+    then: {decision_band: PROCEED}
+"#,
+    );
+    let ground = write_artifact(
+        &dir,
+        "ground.json",
+        &json!({
+            "tool": "verify", "version": "verify.report.v1", "tool_version": "0.9.6", "outcome": "PASS"
+        }),
+    );
+    let run = write_artifact(
+        &dir,
+        "run.json",
+        &json!({
+            "tool": "verify", "version": "verify.report.v1", "outcome": "FAIL",
+            "policy_signals": { "severity_band": "WARN_ONLY" }
+        }),
+    );
+    let wrong = write_artifact(
+        &dir,
+        "wrong.json",
+        &json!({
+            "tool": "coverage", "version": "coverage.report.v0", "outcome": "ADEQUATE"
+        }),
+    );
+    let ground_binding = format!("verify_ground={}", ground.display());
+    let run_binding = format!("verify_run={}", run.display());
+    let wrong_binding = format!("verify_ground={}", wrong.display());
+    let invoke = |bindings: &[&str]| -> Result<_, Box<dyn std::error::Error>> {
+        let args = [
+            "assess",
+            "--json",
+            "--no-witness",
+            "--policy",
+            policy.to_str().unwrap(),
+        ]
+        .into_iter()
+        .chain(bindings.iter().flat_map(|binding| ["--bind", *binding]));
+        let execution = execute(Cli::parse_from(args))?;
+        let report: Value = serde_json::from_str(&execution.stdout)?;
+        Ok((execution.exit_code, report))
+    };
+    let (code, report) = invoke(&[&ground_binding, &run_binding])?;
+    assert_eq!(code, 0, "{report}");
+    assert_eq!(report["epistemic_basis"][0]["role"], "verify_ground");
+    assert_eq!(report["epistemic_basis"][0]["tool"], "verify");
+    assert_eq!(report["epistemic_basis"][0]["tool_version"], "0.9.6");
+    assert!(
+        report["epistemic_basis"][0]["content_hash"]
+            .as_str()
+            .unwrap()
+            .starts_with("sha256:")
+    );
+    for (bindings, expected) in [
+        (
+            vec![ground_binding.as_str(), ground_binding.as_str()],
+            "E_BAD_ARTIFACT",
+        ),
+        (
+            vec![wrong_binding.as_str(), run_binding.as_str()],
+            "E_BAD_ARTIFACT",
+        ),
+        (vec![run_binding.as_str()], "E_INCOMPLETE_BASIS"),
+        (vec!["=run.json"], "E_BAD_ARTIFACT"),
+    ] {
+        let (code, report) = invoke(&bindings)?;
+        assert_eq!(code, 2, "{report}");
+        assert_eq!(report["refusal"]["code"], expected, "{report}");
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Full pipeline: PROCEED (exit 0)
 // ---------------------------------------------------------------------------

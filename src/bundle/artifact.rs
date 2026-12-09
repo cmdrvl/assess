@@ -29,10 +29,22 @@ pub struct ArtifactBasisEntry {
     pub artifact: String,
     pub tool: String,
     pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_version: Option<String>,
     #[serde(default)]
     pub outcome: Option<String>,
     #[serde(default)]
     pub policy_signals: BTreeMap<String, SignalValue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refusal: Option<ArtifactRefusal>,
+}
+
+impl ArtifactBasisEntry {
+    pub fn binding_key(&self) -> &str {
+        self.role.as_deref().unwrap_or(&self.tool)
+    }
 }

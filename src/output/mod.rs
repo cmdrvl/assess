@@ -204,17 +204,17 @@ fn ordered_basis(bundle: &ArtifactBundle, required_tools: &[String]) -> Vec<Arti
     let mut basis = bundle.basis().to_vec();
     basis.sort_by(|left, right| {
         let left_rank = required_rank
-            .get(left.tool.as_str())
+            .get(left.binding_key())
             .copied()
             .unwrap_or(usize::MAX);
         let right_rank = required_rank
-            .get(right.tool.as_str())
+            .get(right.binding_key())
             .copied()
             .unwrap_or(usize::MAX);
 
         left_rank
             .cmp(&right_rank)
-            .then_with(|| left.tool.cmp(&right.tool))
+            .then_with(|| left.binding_key().cmp(right.binding_key()))
             .then_with(|| left.artifact.cmp(&right.artifact))
     });
     basis

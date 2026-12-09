@@ -166,6 +166,7 @@ fn successful_routes_preserve_run_and_witness_shape() -> Result<(), Box<dyn std:
         run_route,
         Route::Run(assess::cli::RunCommand {
             artifacts: vec![PathBuf::from("fixtures/artifacts/shape_clean.json")],
+            bindings: Vec::new(),
             policy_selector: PolicySelector::Id("loan_tape.monthly.v1".to_owned()),
             render_mode: RenderMode::Human,
             no_witness: false,
@@ -210,6 +211,7 @@ fn render_modes_route_and_conflicts_stay_explicit() {
         summary_route,
         Route::Run(assess::cli::RunCommand {
             artifacts: vec![PathBuf::from("fixtures/artifacts/shape_clean.json")],
+            bindings: Vec::new(),
             policy_selector: PolicySelector::Id("loan_tape.monthly.v1".to_owned()),
             render_mode: RenderMode::Summary,
             no_witness: false,

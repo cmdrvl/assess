@@ -14,7 +14,15 @@ pub struct PolicyFile {
     pub description: Option<String>,
     #[serde(default)]
     pub requires: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub roles: BTreeMap<String, Role>,
     pub rules: Vec<Rule>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Role {
+    pub tool: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

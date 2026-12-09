@@ -16,7 +16,7 @@ fn derive_from_version(version: &str) -> Option<String> {
         .then(|| tool.to_owned())
 }
 
-fn is_valid_tool_name(tool: &str) -> bool {
+pub(crate) fn is_valid_tool_name(tool: &str) -> bool {
     !tool.is_empty()
         && tool
             .chars()

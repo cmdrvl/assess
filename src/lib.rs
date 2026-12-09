@@ -136,7 +136,7 @@ fn execute_run(command: cli::RunCommand) -> Result<Execution, AssessError> {
         }
     };
 
-    let artifact_bundle = match bundle::load(&command.artifacts) {
+    let artifact_bundle = match bundle::load_with_roles(&command.artifacts, &command.bindings) {
         Ok(b) => b,
         Err(error) => {
             let mut refusal = RefusalEnvelope::new(error.refusal_code(), error.to_string());
@@ -178,12 +178,35 @@ fn execute_run(command: cli::RunCommand) -> Result<Execution, AssessError> {
             .artifacts
             .iter()
             .map(|p| p.display().to_string())
+            .chain(
+                artifact_bundle
+                    .basis()
+                    .iter()
+                    .filter(|entry| entry.role.is_some())
+                    .map(|entry| entry.artifact.clone()),
+            )
             .collect();
-        let record = witness::WitnessRecord::scaffold(inputs)
+        let mut record = witness::WitnessRecord::scaffold(inputs)
             .with_policy_id(&loaded_policy.policy.policy_id)
             .with_decision_band(decision.decision_band.as_str())
             .with_duration_ms(elapsed.as_millis() as u64)
             .with_timestamp(unix_seconds_now());
+        record.artifact_roles = artifact_bundle
+            .basis()
+            .iter()
+            .filter_map(|entry| {
+                Some((
+                    entry.role.clone()?,
+                    witness::record::WitnessArtifact {
+                        tool: entry.tool.clone(),
+                        version: entry.version.clone(),
+                        tool_version: entry.tool_version.clone(),
+                        path: entry.artifact.clone(),
+                        content_hash: entry.content_hash.clone()?,
+                    },
+                ))
+            })
+            .collect();
 
         // R-017: a witness write failure must never change the decision or its exit code.
         match witness::ledger::append(&record) {

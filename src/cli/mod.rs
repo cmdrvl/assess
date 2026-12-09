@@ -30,6 +30,7 @@ pub enum Route {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunCommand {
     pub artifacts: Vec<PathBuf>,
+    pub bindings: Vec<String>,
     pub policy_selector: PolicySelector,
     pub render_mode: RenderMode,
     pub no_witness: bool,
@@ -84,6 +85,7 @@ pub enum RouteError {
 pub fn route(cli: Cli) -> Result<Route, RouteError> {
     let Cli {
         artifacts,
+        bindings,
         policy,
         policy_id,
         json,
@@ -114,6 +116,12 @@ pub fn route(cli: Cli) -> Result<Route, RouteError> {
         return Ok(Route::Version);
     }
 
+    if !bindings.is_empty() && (robot_triage || command.is_some()) {
+        return Err(RouteError::Usage(Box::new(argument_conflict(
+            "`--bind` requires an assess decision run",
+        ))));
+    }
+
     if robot_triage {
         reject_read_only_alias_args(&artifacts, &policy, &policy_id, no_witness, render)?;
         return Ok(Route::Doctor(DoctorInvocation {
@@ -141,7 +149,9 @@ pub fn route(cli: Cli) -> Result<Route, RouteError> {
         Some(Command::Witness(witness)) => route_witness(
             artifacts, policy, policy_id, no_witness, json, render, witness,
         ),
-        None => route_run(artifacts, policy, policy_id, json, render, no_witness),
+        None => route_run(
+            artifacts, bindings, policy, policy_id, json, render, no_witness,
+        ),
     }
 }
 
@@ -240,13 +250,14 @@ fn route_doctor(
 
 fn route_run(
     artifacts: Vec<PathBuf>,
+    bindings: Vec<String>,
     policy: Option<String>,
     policy_id: Option<String>,
     json: bool,
     render: Option<RunRenderMode>,
     no_witness: bool,
 ) -> Result<Route, RouteError> {
-    if artifacts.is_empty() && policy.is_none() && policy_id.is_none() {
+    if artifacts.is_empty() && bindings.is_empty() && policy.is_none() && policy_id.is_none() {
         if no_witness {
             return Err(RouteError::Usage(Box::new(argument_conflict(
                 "`--no-witness` requires an assess decision run",
@@ -269,7 +280,7 @@ fn route_run(
         return Ok(Route::Help);
     }
 
-    if artifacts.is_empty() {
+    if artifacts.is_empty() && bindings.is_empty() {
         return Err(RouteError::Usage(Box::new(missing_required_argument(
             "the following required arguments were not provided:\n  <ARTIFACT>...",
         ))));
@@ -305,6 +316,7 @@ fn route_run(
 
     Ok(Route::Run(RunCommand {
         artifacts,
+        bindings,
         policy_selector,
         render_mode,
         no_witness,

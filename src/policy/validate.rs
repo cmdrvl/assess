@@ -28,7 +28,28 @@ pub fn validate(policy: &PolicyFile) -> Result<(), PolicyError> {
         ));
     }
 
+    for (role, binding) in &policy.roles {
+        if !crate::bundle::derive::is_valid_tool_name(role)
+            || !crate::bundle::derive::is_valid_tool_name(&binding.tool)
+        {
+            return Err(schema_violation(format!(
+                "invalid role or tool name in roles.{role}"
+            )));
+        }
+    }
     for rule in &policy.rules {
+        if !policy.roles.is_empty()
+            && let Some(when) = &rule.when
+        {
+            for key in when.keys() {
+                if !policy.roles.contains_key(key) && !policy.requires.contains(key) {
+                    return Err(schema_violation(format!(
+                        "rule `{}` references undeclared role or required tool `{key}`",
+                        rule.name
+                    )));
+                }
+            }
+        }
         if rule.then.decision_band != DecisionBand::Proceed && !has_non_empty_risk_code(rule) {
             return Err(schema_violation(format!(
                 "rule `{}` requires non-empty risk_code for {}",
@@ -68,6 +89,7 @@ mod tests {
             policy_id: "loan_tape.monthly.v1".to_owned(),
             policy_version: 1,
             description: None,
+            roles: BTreeMap::new(),
             requires: vec!["shape".to_owned(), "rvl".to_owned(), "verify".to_owned()],
             rules: vec![
                 Rule {
@@ -110,6 +132,7 @@ mod tests {
             policy_id: "loan_tape.monthly.v1".to_owned(),
             policy_version: 1,
             description: None,
+            roles: BTreeMap::new(),
             requires: Vec::new(),
             rules: vec![default_rule()],
         };
@@ -129,6 +152,7 @@ mod tests {
             policy_id: "loan_tape.monthly.v1".to_owned(),
             policy_version: 1,
             description: None,
+            roles: BTreeMap::new(),
             requires: Vec::new(),
             rules: Vec::new(),
         };
@@ -144,6 +168,7 @@ mod tests {
             policy_id: "loan_tape.monthly.v1".to_owned(),
             policy_version: 1,
             description: None,
+            roles: BTreeMap::new(),
             requires: Vec::new(),
             rules: vec![
                 default_rule(),
@@ -170,6 +195,7 @@ mod tests {
             policy_id: "loan_tape.monthly.v1".to_owned(),
             policy_version: 1,
             description: None,
+            roles: BTreeMap::new(),
             requires: Vec::new(),
             rules: vec![Rule {
                 name: "default_block".to_owned(),
@@ -196,6 +222,7 @@ mod tests {
             policy_id: "loan_tape.monthly.v1".to_owned(),
             policy_version: 1,
             description: None,
+            roles: BTreeMap::new(),
             requires: Vec::new(),
             rules: vec![Rule {
                 name: "riskful_rule".to_owned(),

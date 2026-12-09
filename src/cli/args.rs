@@ -55,6 +55,13 @@ pub struct Cli {
     )]
     pub artifacts: Vec<PathBuf>,
 
+    #[arg(
+        long = "bind",
+        value_name = "ROLE=PATH",
+        help = "Bind a report to a typed policy role"
+    )]
+    pub bindings: Vec<String>,
+
     #[arg(long, value_name = "PATH", help = "Decision policy YAML path")]
     pub policy: Option<String>,
 

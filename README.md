@@ -279,6 +279,14 @@ A policy declares:
 - `rules`: an ordered list of condition/action pairs (first match wins)
 - `default`: exactly one rule must be marked as the default fallback
 
+When a policy needs multiple reports from one tool, declare typed `roles`
+such as `verify_ground: {tool: verify}` and `verify_run: {tool: verify}` under
+`roles:`, then use those names in `requires` and rule matchers. Supply the
+reports with `assess --bind verify_ground=ground.json --bind verify_run=run.json --policy policy.yaml`.
+Explicit bindings include the role, canonical tool, artifact path, and SHA-256
+in the report and witness ledger. The producing tool version is included when
+the input report provides it.
+
 v0 uses exact-equality matching only. No CEL, no expression engine, no numeric-threshold DSL.
 Numeric signal values are parsed from their original JSON or policy token with the shared
 bounded exact-decimal type: equal spellings have equal identity, distinct values never collapse,

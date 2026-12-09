@@ -8,6 +8,7 @@ use std::{
 };
 
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::refusal::RefusalCode;
@@ -83,17 +84,48 @@ impl BundleError {
 }
 
 pub fn load(paths: &[PathBuf]) -> Result<ArtifactBundle, BundleError> {
-    let mut basis = Vec::with_capacity(paths.len());
+    load_with_roles(paths, &[])
+}
+
+pub fn load_with_roles(
+    paths: &[PathBuf],
+    bindings: &[String],
+) -> Result<ArtifactBundle, BundleError> {
+    let explicit = bindings
+        .iter()
+        .map(|binding| {
+            let (role, path) = binding
+                .split_once('=')
+                .filter(|(role, path)| derive::is_valid_tool_name(role) && !path.is_empty())
+                .ok_or_else(|| BundleError::BadArtifact {
+                    path: binding.clone(),
+                    message: "expected --bind ROLE=PATH with a lowercase role name".to_owned(),
+                })?;
+            Ok((Some(role), Path::new(path)))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut basis = Vec::with_capacity(paths.len() + bindings.len());
     let mut reports = BTreeMap::new();
     let mut first_seen = BTreeMap::new();
 
-    for path in paths {
-        let artifact = load_one(path)?;
+    for (role, path) in paths
+        .iter()
+        .map(|path| (None, path.as_path()))
+        .chain(explicit)
+    {
+        let artifact = load_one(path, role.is_some())?;
         let artifact_name = path.display().to_string();
+        let key = role.unwrap_or(&artifact.canonical_tool).to_owned();
 
-        if let Some(existing) =
-            first_seen.insert(artifact.canonical_tool.clone(), artifact_name.clone())
-        {
+        if let Some(existing) = first_seen.insert(key.clone(), artifact_name.clone()) {
+            if role.is_some() {
+                return Err(BundleError::BadArtifact {
+                    path: artifact_name,
+                    message: format!(
+                        "duplicate artifact role `{key}` already supplied by {existing}"
+                    ),
+                });
+            }
             return Err(BundleError::DuplicateTool {
                 tool: artifact.canonical_tool,
                 first: existing,
@@ -105,11 +137,14 @@ pub fn load(paths: &[PathBuf]) -> Result<ArtifactBundle, BundleError> {
             artifact: artifact_name,
             tool: artifact.canonical_tool.clone(),
             version: artifact.report.version.clone(),
+            role: role.map(str::to_owned),
+            content_hash: artifact.content_hash,
+            tool_version: artifact.tool_version,
             outcome: artifact.report.outcome.clone(),
             policy_signals: artifact.report.policy_signals.clone(),
             refusal: artifact.report.refusal.clone(),
         });
-        reports.insert(artifact.canonical_tool, artifact.report);
+        reports.insert(key, artifact.report);
     }
 
     basis.sort_by(|left, right| {
@@ -124,9 +159,11 @@ pub fn load(paths: &[PathBuf]) -> Result<ArtifactBundle, BundleError> {
 struct LoadedArtifact {
     canonical_tool: String,
     report: ArtifactReport,
+    content_hash: Option<String>,
+    tool_version: Option<String>,
 }
 
-fn load_one(path: &Path) -> Result<LoadedArtifact, BundleError> {
+fn load_one(path: &Path, describe_role: bool) -> Result<LoadedArtifact, BundleError> {
     let raw = fs::read(path).map_err(|error| BundleError::BadArtifact {
         path: path.display().to_string(),
         message: format!("failed to read artifact: {error}"),
@@ -153,11 +190,28 @@ fn load_one(path: &Path) -> Result<LoadedArtifact, BundleError> {
                 report.tool, report.version
             ),
         })?;
+    let tool_version = describe_role
+        .then(|| {
+            let mut metadata: RoleMetadata = serde_json::from_slice(&raw).unwrap_or_default();
+            metadata
+                .tool_version
+                .or_else(|| metadata.tool_versions.remove(&canonical_tool))
+        })
+        .flatten();
 
     Ok(LoadedArtifact {
         canonical_tool,
         report,
+        content_hash: describe_role.then(|| format!("sha256:{:x}", Sha256::digest(&raw))),
+        tool_version,
     })
+}
+
+#[derive(Default, serde::Deserialize)]
+struct RoleMetadata {
+    tool_version: Option<String>,
+    #[serde(default)]
+    tool_versions: BTreeMap<String, String>,
 }
 
 fn is_verify_constraints_version(version: &str) -> bool {
