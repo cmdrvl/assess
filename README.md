@@ -333,12 +333,47 @@ When assess cannot produce a valid decision, it emits a structured refusal envel
 
 ---
 
+## Library: in-memory evaluation
+
+Without the default `cli` feature, the crate is the decision engine alone: no
+`clap`, no file system, no environment, no clock and no witness ledger. It
+builds for `wasm32-unknown-unknown`, which is how
+[`@cmdrvl/web`](https://github.com/cmdrvl/web) runs assess in a browser.
+
+```toml
+assess = { git = "https://github.com/cmdrvl/assess", tag = "v0.6.0", default-features = false }
+```
+
+```rust
+let artifacts = r#"[
+  {"path": "shape.json", "text": "<shape report JSON>"},
+  {"path": "rvl.json", "text": "<rvl report JSON>"},
+  {"path": "verify.json", "text": "<verify report JSON>", "role": "verify"}
+]"#;
+let out = assess::evaluate_bundle_json(artifacts, policy_yaml_bytes, "policy.yaml");
+// out.json: the assess.v0 decision or refusal, exactly as `--json` prints it.
+// out.exit_code: 0, 1, 2 or 3, as the CLI exits.
+```
+
+Each artifact's `path` is its name in `epistemic_basis` and `text` its exact
+bytes; `role` binds it like `--bind ROLE=PATH`. List positional artifacts
+before bound ones, as on the command line. `policy_yaml` is the policy file's
+bytes (its SHA-256 is the policy hash), and the last argument is the name the
+CLI would have read it from. With the same names and bytes, the output equals
+`assess <ARTIFACT>... --policy <POLICY> --json` byte for byte;
+`tests/portable_parity.rs` checks this against the binary across all four
+bands and the bundle and policy refusals. Policy lookup by `--policy-id` and
+the witness ledger stay CLI-only.
+
+---
+
 ## Repository Structure
 
 | Path | Purpose |
 |------|---------|
 | `src/main.rs` | Thin binary entrypoint |
 | `src/lib.rs` | Module tree and top-level execution surface |
+| `src/portable.rs` | In-memory `evaluate_bundle_json` (no `cli` feature, wasm32) |
 | `src/cli/` | CLI argument parsing, routing, exit-code model |
 | `src/policy/` | Policy loading, validation, schema types |
 | `src/bundle/` | Artifact loading, basis derivation |
@@ -365,6 +400,7 @@ spine-compatible reports from upstream tools outside the original
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
+cargo check --locked --lib --target wasm32-unknown-unknown --no-default-features
 ./scripts/ubs_gate.sh
 ```
 

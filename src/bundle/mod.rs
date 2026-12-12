@@ -1,8 +1,9 @@
 pub mod artifact;
 pub mod derive;
 
+use std::collections::BTreeMap;
+#[cfg(feature = "cli")]
 use std::{
-    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
 };
@@ -83,10 +84,12 @@ impl BundleError {
     }
 }
 
+#[cfg(feature = "cli")]
 pub fn load(paths: &[PathBuf]) -> Result<ArtifactBundle, BundleError> {
     load_with_roles(paths, &[])
 }
 
+#[cfg(feature = "cli")]
 pub fn load_with_roles(
     paths: &[PathBuf],
     bindings: &[String],
@@ -104,20 +107,78 @@ pub fn load_with_roles(
             Ok((Some(role), Path::new(path)))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let mut basis = Vec::with_capacity(paths.len() + bindings.len());
-    let mut reports = BTreeMap::new();
-    let mut first_seen = BTreeMap::new();
+    let mut builder = BundleBuilder::with_capacity(paths.len() + bindings.len());
 
     for (role, path) in paths
         .iter()
         .map(|path| (None, path.as_path()))
         .chain(explicit)
     {
-        let artifact = load_one(path, role.is_some())?;
         let artifact_name = path.display().to_string();
+        let raw = fs::read(path).map_err(|error| BundleError::BadArtifact {
+            path: artifact_name.clone(),
+            message: format!("failed to read artifact: {error}"),
+        })?;
+        builder.add(artifact_name, role, &raw)?;
+    }
+
+    Ok(builder.finish())
+}
+
+/// One artifact supplied in memory: the name it carries in `epistemic_basis`,
+/// its role when it is bound to one, and its JSON bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArtifactSource<'a> {
+    pub name: &'a str,
+    pub role: Option<&'a str>,
+    pub bytes: &'a [u8],
+}
+
+/// Build a bundle from artifacts already in memory. Positional artifacts
+/// (`role: None`) and role-bound ones follow the same rules as the CLI's
+/// positional paths and `--bind ROLE=PATH`; the bundle is the one the CLI
+/// builds from files with those names and bytes.
+pub fn from_sources(sources: &[ArtifactSource<'_>]) -> Result<ArtifactBundle, BundleError> {
+    let mut builder = BundleBuilder::with_capacity(sources.len());
+    for source in sources {
+        if let Some(role) = source.role
+            && !derive::is_valid_tool_name(role)
+        {
+            return Err(BundleError::BadArtifact {
+                path: source.name.to_owned(),
+                message: format!("invalid role `{role}`: expected a lowercase role name"),
+            });
+        }
+        builder.add(source.name.to_owned(), source.role, source.bytes)?;
+    }
+    Ok(builder.finish())
+}
+
+struct BundleBuilder {
+    basis: Vec<ArtifactBasisEntry>,
+    reports: BTreeMap<String, ArtifactReport>,
+    first_seen: BTreeMap<String, String>,
+}
+
+impl BundleBuilder {
+    fn with_capacity(capacity: usize) -> Self {
+        Self {
+            basis: Vec::with_capacity(capacity),
+            reports: BTreeMap::new(),
+            first_seen: BTreeMap::new(),
+        }
+    }
+
+    fn add(
+        &mut self,
+        artifact_name: String,
+        role: Option<&str>,
+        raw: &[u8],
+    ) -> Result<(), BundleError> {
+        let artifact = parse_one(&artifact_name, raw, role.is_some())?;
         let key = role.unwrap_or(&artifact.canonical_tool).to_owned();
 
-        if let Some(existing) = first_seen.insert(key.clone(), artifact_name.clone()) {
+        if let Some(existing) = self.first_seen.insert(key.clone(), artifact_name.clone()) {
             if role.is_some() {
                 return Err(BundleError::BadArtifact {
                     path: artifact_name,
@@ -133,7 +194,7 @@ pub fn load_with_roles(
             });
         }
 
-        basis.push(ArtifactBasisEntry {
+        self.basis.push(ArtifactBasisEntry {
             artifact: artifact_name,
             tool: artifact.canonical_tool.clone(),
             version: artifact.report.version.clone(),
@@ -144,16 +205,21 @@ pub fn load_with_roles(
             policy_signals: artifact.report.policy_signals.clone(),
             refusal: artifact.report.refusal.clone(),
         });
-        reports.insert(key, artifact.report);
+        self.reports.insert(key, artifact.report);
+        Ok(())
     }
 
-    basis.sort_by(|left, right| {
-        left.tool
-            .cmp(&right.tool)
-            .then_with(|| left.artifact.cmp(&right.artifact))
-    });
-
-    Ok(ArtifactBundle { basis, reports })
+    fn finish(mut self) -> ArtifactBundle {
+        self.basis.sort_by(|left, right| {
+            left.tool
+                .cmp(&right.tool)
+                .then_with(|| left.artifact.cmp(&right.artifact))
+        });
+        ArtifactBundle {
+            basis: self.basis,
+            reports: self.reports,
+        }
+    }
 }
 
 struct LoadedArtifact {
@@ -163,28 +229,27 @@ struct LoadedArtifact {
     tool_version: Option<String>,
 }
 
-fn load_one(path: &Path, describe_role: bool) -> Result<LoadedArtifact, BundleError> {
-    let raw = fs::read(path).map_err(|error| BundleError::BadArtifact {
-        path: path.display().to_string(),
-        message: format!("failed to read artifact: {error}"),
-    })?;
-
+fn parse_one(
+    artifact_name: &str,
+    raw: &[u8],
+    describe_role: bool,
+) -> Result<LoadedArtifact, BundleError> {
     let report: ArtifactReport =
-        serde_json::from_slice(&raw).map_err(|error| BundleError::BadArtifact {
-            path: path.display().to_string(),
+        serde_json::from_slice(raw).map_err(|error| BundleError::BadArtifact {
+            path: artifact_name.to_owned(),
             message: format!("failed to parse artifact JSON: {error}"),
         })?;
 
     if is_verify_constraints_version(&report.version) {
         return Err(BundleError::VerifyConstraintsArtifact {
-            path: path.display().to_string(),
+            path: artifact_name.to_owned(),
             version: report.version,
         });
     }
 
     let canonical_tool = derive::canonical_tool(report.tool.as_deref(), &report.version)
         .ok_or_else(|| BundleError::BadArtifact {
-            path: path.display().to_string(),
+            path: artifact_name.to_owned(),
             message: format!(
                 "cannot derive canonical tool from tool={:?} version={}",
                 report.tool, report.version
@@ -192,7 +257,7 @@ fn load_one(path: &Path, describe_role: bool) -> Result<LoadedArtifact, BundleEr
         })?;
     let tool_version = describe_role
         .then(|| {
-            let mut metadata: RoleMetadata = serde_json::from_slice(&raw).unwrap_or_default();
+            let mut metadata: RoleMetadata = serde_json::from_slice(raw).unwrap_or_default();
             metadata
                 .tool_version
                 .or_else(|| metadata.tool_versions.remove(&canonical_tool))
@@ -202,7 +267,7 @@ fn load_one(path: &Path, describe_role: bool) -> Result<LoadedArtifact, BundleEr
     Ok(LoadedArtifact {
         canonical_tool,
         report,
-        content_hash: describe_role.then(|| format!("sha256:{:x}", Sha256::digest(&raw))),
+        content_hash: describe_role.then(|| format!("sha256:{:x}", Sha256::digest(raw))),
         tool_version,
     })
 }

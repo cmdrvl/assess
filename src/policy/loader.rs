@@ -1,21 +1,23 @@
-use std::{
-    env, fs, io,
-    path::{Path, PathBuf},
-};
+use std::path::PathBuf;
+#[cfg(feature = "cli")]
+use std::{env, fs, io, path::Path};
 
 use sha2::{Digest, Sha256};
 
+#[cfg(feature = "cli")]
 use crate::paths;
 
 use super::yaml_exact::attach_exact_signal_values;
 use super::{PolicyError, PolicyFile, validate};
 
+#[cfg(feature = "cli")]
 pub const RESOLUTION_ORDER: [&str; 3] = [
     "ASSESS_POLICY_PATH",
     "builtin-policies",
     "~/.cmdrvl/config/assess/policies/",
 ];
 
+#[cfg(feature = "cli")]
 const BUILTIN_POLICIES: [BuiltinPolicy; 2] = [
     BuiltinPolicy {
         id: "loan_tape.monthly.v1",
@@ -40,14 +42,18 @@ pub enum PolicySource {
     SearchPath(PathBuf),
     Builtin(&'static str),
     UserDir(PathBuf),
+    /// Bytes handed to [`load_bytes`], under the caller's label.
+    Memory(String),
 }
 
+#[cfg(feature = "cli")]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PolicySearchPaths {
     pub env_paths: Vec<PathBuf>,
     pub home_dir: Option<PathBuf>,
 }
 
+#[cfg(feature = "cli")]
 impl PolicySearchPaths {
     pub fn new(env_paths: Vec<PathBuf>, home_dir: Option<PathBuf>) -> Self {
         Self {
@@ -75,22 +81,26 @@ impl PolicySearchPaths {
     }
 }
 
+#[cfg(feature = "cli")]
 #[derive(Debug, Clone, Copy)]
 struct BuiltinPolicy {
     id: &'static str,
     bytes: &'static [u8],
 }
 
+#[cfg(feature = "cli")]
 #[derive(Debug, Clone, Copy)]
 enum CandidateSource {
     SearchPath,
     UserDir,
 }
 
+#[cfg(feature = "cli")]
 pub fn resolution_order() -> &'static [&'static str; 3] {
     &RESOLUTION_ORDER
 }
 
+#[cfg(feature = "cli")]
 pub fn load_path(path: impl AsRef<Path>) -> Result<LoadedPolicy, PolicyError> {
     let path = path.as_ref();
     let bytes = fs::read(path).map_err(|source| PolicyError::Io {
@@ -105,6 +115,7 @@ pub fn load_path(path: impl AsRef<Path>) -> Result<LoadedPolicy, PolicyError> {
     )
 }
 
+#[cfg(feature = "cli")]
 pub fn load_policy_id(id: &str) -> Result<LoadedPolicy, PolicyError> {
     paths::ensure_policy_dir_migrated().map_err(|source| PolicyError::Io {
         path: paths::canonical_policy_dir(),
@@ -114,6 +125,7 @@ pub fn load_policy_id(id: &str) -> Result<LoadedPolicy, PolicyError> {
     load_policy_id_with(id, &search_paths)
 }
 
+#[cfg(feature = "cli")]
 pub fn load_policy_id_with(
     id: &str,
     search_paths: &PolicySearchPaths,
@@ -139,6 +151,7 @@ pub fn policy_sha256(bytes: &[u8]) -> String {
     format!("sha256:{:x}", Sha256::digest(bytes))
 }
 
+#[cfg(feature = "cli")]
 fn find_in_dirs(
     id: &str,
     directories: &[PathBuf],
@@ -168,6 +181,7 @@ fn find_in_dirs(
     Ok(None)
 }
 
+#[cfg(feature = "cli")]
 fn find_builtin(id: &str) -> Result<Option<LoadedPolicy>, PolicyError> {
     for builtin in BUILTIN_POLICIES {
         if builtin.id == id {
@@ -181,6 +195,16 @@ fn find_builtin(id: &str) -> Result<Option<LoadedPolicy>, PolicyError> {
     }
 
     Ok(None)
+}
+
+/// Load and validate a policy from bytes already in memory. `label` names it in
+/// parse errors the way the CLI names a file: `path `<label>``.
+pub fn load_bytes(bytes: &[u8], label: &str) -> Result<LoadedPolicy, PolicyError> {
+    parse_loaded_policy(
+        bytes,
+        format!("path `{label}`"),
+        PolicySource::Memory(label.to_owned()),
+    )
 }
 
 fn parse_loaded_policy(
@@ -203,6 +227,7 @@ fn parse_loaded_policy(
     })
 }
 
+#[cfg(feature = "cli")]
 fn yaml_candidates(directory: &Path) -> Result<Vec<PathBuf>, PolicyError> {
     let mut candidates = Vec::new();
     let entries = match fs::read_dir(directory) {

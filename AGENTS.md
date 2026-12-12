@@ -123,7 +123,9 @@ Do not revive stale `compare` ideas or ad hoc policy logic. `assess` is a narrow
 |------|---------|
 | `Cargo.toml` | Crate root (single crate, not a workspace) |
 | `src/main.rs` | Thin binary entrypoint only |
-| `src/lib.rs` | Module tree and top-level execution surface |
+| `src/lib.rs` | Module tree and top-level execution surface (CLI execution behind the `cli` feature) |
+| `src/portable.rs` | In-memory `evaluate_bundle_json`: no fs, env, clock or witness; builds without `cli` for wasm32 |
+| `src/exit.rs` | Exit-code contract shared by the CLI and the portable API |
 | `src/cli/args.rs` | Clap structs and command wiring |
 | `src/cli/exit.rs` | Exit-code model (0/1/2 trinity) |
 | `src/cli/mod.rs` | Route dispatch, top-level introspection aliases, CLI error breadcrumbs |
@@ -252,8 +254,13 @@ Run after substantive code changes:
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
+cargo check --locked --lib --target wasm32-unknown-unknown --no-default-features
 ./scripts/ubs_gate.sh
 ```
+
+The library without `cli` must stay free of file system, environment, clock
+and witness I/O. `tests/portable_parity.rs` proves `evaluate_bundle_json`
+byte-identical to the binary's `--json` stdout and exit code.
 
 Named test suites (14 suites, 147+ tests):
 

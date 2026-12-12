@@ -10,9 +10,10 @@ use thiserror::Error;
 
 use crate::refusal::RefusalCode;
 
+pub use loader::{LoadedPolicy, PolicySource, load_bytes, policy_sha256};
+#[cfg(feature = "cli")]
 pub use loader::{
-    LoadedPolicy, PolicySearchPaths, PolicySource, load_path, load_policy_id, load_policy_id_with,
-    policy_sha256, resolution_order,
+    PolicySearchPaths, load_path, load_policy_id, load_policy_id_with, resolution_order,
 };
 pub use schema::{DecisionBand, PolicyFile, Rule, ThenClause, ToolMatcher, WhenClause};
 pub use validate::{default_rule_is_last, validate};
@@ -58,11 +59,13 @@ impl PolicyError {
 }
 
 /// Load and validate a policy from file path.
+#[cfg(feature = "cli")]
 pub fn load_and_validate(path: &std::path::Path) -> Result<LoadedPolicy, PolicyError> {
     loader::load_path(path)
 }
 
 /// Load and validate a policy by ID.
+#[cfg(feature = "cli")]
 pub fn load_and_validate_by_id(id: &str) -> Result<LoadedPolicy, PolicyError> {
     loader::load_policy_id(id)
 }

@@ -15,6 +15,21 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  wasm32:
+    name: Portable WASM
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Check the library without the CLI for wasm32
+        run: cargo check --locked --lib --target wasm32-unknown-unknown --no-default-features
+      - name: Clippy the library without the CLI for wasm32
+        run: cargo clippy --locked --lib --target wasm32-unknown-unknown --no-default-features -- -D warnings
+
   fmt:
     name: Format
     runs-on: ubuntu-latest
