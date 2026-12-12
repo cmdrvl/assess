@@ -341,7 +341,7 @@ builds for `wasm32-unknown-unknown`, which is how
 [`@cmdrvl/web`](https://github.com/cmdrvl/web) runs assess in a browser.
 
 ```toml
-assess = { git = "https://github.com/cmdrvl/assess", tag = "v0.6.0", default-features = false }
+assess = { git = "https://github.com/cmdrvl/assess", tag = "v0.6.1", default-features = false }
 ```
 
 ```rust

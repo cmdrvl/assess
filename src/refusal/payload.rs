@@ -35,7 +35,11 @@ impl RefusalEnvelope {
         }
     }
 
-    pub fn with_detail(mut self, detail: Value) -> Self {
+    pub fn with_detail(mut self, mut detail: Value) -> Self {
+        // Sorted keys whatever serde_json features the final build unifies:
+        // a host that turns on `preserve_order` (such as @cmdrvl/web) would
+        // otherwise emit `json!` keys in insertion order, not the CLI's order.
+        detail.sort_all_objects();
         self.refusal.detail = detail;
         self
     }
@@ -56,4 +60,26 @@ impl RefusalEnvelope {
 
 fn empty_detail() -> Value {
     json!({})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detail_keys_are_sorted() {
+        let envelope = RefusalEnvelope::new(RefusalCode::BadArtifact, "x").with_detail(json!({
+            "zeta": 1,
+            "artifact": {"received_version": "b", "expected_version": "a"},
+        }));
+        let text = envelope.to_json();
+        let artifact = text.find("\"artifact\"").expect("artifact");
+        let expected = text.find("\"expected_version\"").expect("expected_version");
+        let received = text.find("\"received_version\"").expect("received_version");
+        let zeta = text.find("\"zeta\"").expect("zeta");
+        assert!(
+            artifact < expected && expected < received && received < zeta,
+            "{text}"
+        );
+    }
 }
