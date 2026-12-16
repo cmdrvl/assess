@@ -435,6 +435,8 @@ For the full toolchain guide, see the [Agent Operator Guide](https://github.com/
 - **`rvl`** ([demo](https://cmdrvl.com/tools/rvl/) · [GitHub](https://github.com/cmdrvl/rvl)) — rank the smallest set of numeric cells explaining >=95% of change
 - **`pack`** ([demo](https://cmdrvl.com/tools/pack/) · [GitHub](https://github.com/cmdrvl/pack)) — seal locks, reports, and profiles into an offline-verifiable evidence pack
 
+**In production ([Private Credit Watch](https://privatecredit.watch)):** `assess` gates [Q3 2026 BDC market-coverage claims across 171 reconciled BDCs](https://privatecredit.watch/coverage), classifying denominator evidence bundles from `coverage` into explicit `PROCEED` verdicts sealed inside downloadable `.pack.tar` Roster & Claim Packs.
+
 **Pairing with hosted data & MCPs:** `assess` applies versioned policy gates locally. For upstream provenance receipts and domain policy workflows, pair it with [**Evidence MCP**](https://cmdrvl.com/tools/evidence/) (keyed lineage receipts), [**Signet MCP**](https://cmdrvl.com/tools/signet/) (keyed contract policy review), and [**Vigil MCP**](https://cmdrvl.com/tools/vigil/) (keyed filing and obligation findings). See a live three-scope `assess` walkthrough in [AI Needs More Structure](https://cmdrvl.com/blog/ai-needs-more-structure/).
 
 Browse all 17 interactive CLI demos at **[cmdrvl.com/tools/](https://cmdrvl.com/tools/)**, embed browser verification with **[`@cmdrvl/web`](https://github.com/cmdrvl/web)**, or inspect the full open-source suite at **[github.com/cmdrvl](https://github.com/cmdrvl)**.
